@@ -1177,6 +1177,14 @@ class AdminClientBase:
             raise ValueError(msg)
         return [Permission.from_payload(grant) for grant in grants]
 
+    async def get_missing_user_permissions(
+        self, name: str, permissions: Sequence[Permission]
+    ) -> Sequence[Permission]:
+        """Return the requested permissions that the user lacks."""
+        return await self.get_missing_permissions(
+            name, payload=[permission.to_payload() for permission in permissions]
+        )
+
     async def get_missing_permissions(
         self, name: str, payload: list[dict[str, Any]]
     ) -> Sequence[Permission]:
@@ -2770,6 +2778,11 @@ class AdminClientDummy(AdminClientABC):
 
     async def aclose(self) -> None:
         pass
+
+    async def get_missing_user_permissions(
+        self, name: str, permissions: Sequence[Permission]
+    ) -> Sequence[Permission]:
+        return []
 
     async def list_users(self) -> list[User]:
         return [self.DUMMY_USER]
