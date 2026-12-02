@@ -103,8 +103,8 @@ class AuthClient:
             else:
                 flat_permissions.extend(p)
 
-        missing = await self._admin_client.get_missing_permissions(
-            name=name, payload=[p.to_payload() for p in flat_permissions]
+        missing = await self._admin_client.get_missing_user_permissions(
+            name, flat_permissions
         )
         missing_set = set(missing)
         required: set[Permission] = set()

@@ -63,3 +63,37 @@ async def test_raises_for_permission_listing_error(
             await admin.get_user_permissions("alice")
     assert exc_info.value.status == 404
     assert exc_info.value.message == "User not found"
+
+
+@pytest.mark.parametrize("status", [200, 403])
+async def test_get_missing_user_permissions(
+    aiohttp_server: AiohttpServer, status: int
+) -> None:
+    name = "alice/service-accounts/ci"
+    permission = Permission("cluster://example/config", "read")
+    payload = [{"uri": "cluster://example/config", "action": "read"}]
+    expected = [permission] if status == 403 else []
+
+    async def respond(request: web.Request) -> web.Response:
+        assert request.headers["Authorization"] == "Bearer config-token"
+        assert await request.json() == payload
+        return web.json_response(
+            {"missing": payload if status == 403 else []},
+            status=status,
+            headers={"X-Apolo-Permissions-Evaluated": "true"},
+        )
+
+    app = web.Application()
+    app.router.add_post("/users/alice:service-accounts:ci/permissions/check", respond)
+    server = await aiohttp_server(app)
+    async with AdminClient(
+        base_url=server.make_url("/"), service_token="config-token"
+    ) as admin:
+        assert await admin.get_missing_user_permissions(name, (permission,)) == expected
+        assert await admin.get_missing_permissions(name, payload=payload) == expected
+
+
+async def test_get_missing_user_permissions_without_url() -> None:
+    permission = Permission("cluster://example/config", "read")
+    async with AdminClient(base_url=None) as admin:
+        assert await admin.get_missing_user_permissions("alice", [permission]) == []
