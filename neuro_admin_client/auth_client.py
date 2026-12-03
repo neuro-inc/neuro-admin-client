@@ -96,24 +96,9 @@ class AuthClient:
         if self._url is None:
             return []
 
-        flat_permissions: list[Permission] = []
-        for p in permissions:
-            if isinstance(p, Permission):
-                flat_permissions.append(p)
-            else:
-                flat_permissions.extend(p)
-
-        missing = await self._admin_client.get_missing_user_permissions(
-            name, flat_permissions
+        return await self._admin_client.get_missing_required_permissions(
+            name, [permission for permission in permissions if permission]
         )
-        missing_set = set(missing)
-        required: set[Permission] = set()
-        for permission in permissions:
-            if isinstance(permission, Permission):
-                required.add(permission)
-            elif missing_set.issuperset(permission):
-                required.update(permission)
-        return [permission for permission in missing if permission in required]
 
     async def verify_token(self, name: str, token: str) -> None:
         if self._url is None:

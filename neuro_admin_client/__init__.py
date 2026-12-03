@@ -4,6 +4,7 @@ from .admin_client import (
     AdminClientBase,
     AdminClientDummy,
     GetUserResponse,
+    InvalidPermissionResponse,
 )
 from .auth_client import AuthClient
 from .bearer_auth import BearerAuth
@@ -23,6 +24,7 @@ __all__ = [
     "AdminClientDummy",
     "AdminClientBase",
     "GetUserResponse",
+    "InvalidPermissionResponse",
     "BearerAuth",
     "get_untrusted_user_name",
     "get_job_id_from_identity",

@@ -860,6 +860,10 @@ class AdminClientABC(abc.ABC):
     ) -> None: ...
 
 
+class InvalidPermissionResponse(ValueError):
+    """Admin returned an invalid permission response."""
+
+
 class AdminClientBase:
     @abc.abstractmethod
     def _request(
@@ -1164,18 +1168,8 @@ class AdminClientBase:
             if resp.status != 200:
                 await _raise_for_status(resp)
                 msg = "Unexpected permission listing status"
-                raise ValueError(msg)
-            payload = await resp.json()
-        grants = payload.get("permissions") if isinstance(payload, dict) else None
-        if not isinstance(grants, list) or any(
-            not isinstance(grant, dict)
-            or not isinstance(grant.get("uri"), str)
-            or not isinstance(grant.get("action"), str)
-            for grant in grants
-        ):
-            msg = "Invalid permission listing response"
-            raise ValueError(msg)
-        return [Permission.from_payload(grant) for grant in grants]
+                raise InvalidPermissionResponse(msg)
+            return await _read_permission_response(resp, "permissions")
 
     async def get_missing_user_permissions(
         self, name: str, permissions: Sequence[Permission]
@@ -1184,6 +1178,27 @@ class AdminClientBase:
         return await self.get_missing_permissions(
             name, payload=[permission.to_payload() for permission in permissions]
         )
+
+    async def get_missing_required_permissions(
+        self, name: str, permissions: Sequence[Permission | Sequence[Permission]]
+    ) -> Sequence[Permission]:
+        """Return the permissions that belong to unsatisfied requirements.
+
+        The user must satisfy every top-level entry. Any permission can satisfy
+        an alternative group. Empty alternative groups raise ValueError.
+        """
+        flat_permissions = _flatten_permission_requirements(permissions)
+        missing = await self.get_missing_user_permissions(name, flat_permissions)
+        if not missing:
+            return missing
+        missing_set = set(missing)
+        required: set[Permission] = set()
+        for permission in permissions:
+            if isinstance(permission, Permission):
+                required.add(permission)
+            elif missing_set.issuperset(permission):
+                required.update(permission)
+        return [permission for permission in missing if permission in required]
 
     async def get_missing_permissions(
         self, name: str, payload: list[dict[str, Any]]
@@ -1196,12 +1211,8 @@ class AdminClientBase:
             if resp.status != 200 and not (resp.status == 403 and evaluated):
                 await _raise_for_status(resp)
                 msg = "Unexpected permission check status"
-                raise ValueError(msg)
-            data = await resp.json()
-            if not isinstance(data, dict) or not isinstance(data.get("missing"), list):
-                msg = "Invalid permission check response"
-                raise ValueError(msg)
-            missing = {Permission.from_payload(p) for p in data["missing"]}
+                raise InvalidPermissionResponse(msg)
+            missing = set(await _read_permission_response(resp, "missing"))
             requested = [Permission.from_payload(p) for p in payload]
             keyed = {
                 permission: _permission_check_key(permission)
@@ -1211,7 +1222,7 @@ class AdminClientBase:
                 keyed.values()
             ):
                 msg = "Invalid missing permissions"
-                raise ValueError(msg)
+                raise InvalidPermissionResponse(msg)
             return [permission for permission, key in keyed.items() if key in missing]
 
     async def add_user(self, payload: dict[str, Any]) -> User:
@@ -2784,6 +2795,12 @@ class AdminClientDummy(AdminClientABC):
     ) -> Sequence[Permission]:
         return []
 
+    async def get_missing_required_permissions(
+        self, name: str, permissions: Sequence[Permission | Sequence[Permission]]
+    ) -> Sequence[Permission]:
+        _flatten_permission_requirements(permissions)
+        return []
+
     async def list_users(self) -> list[User]:
         return [self.DUMMY_USER]
 
@@ -3574,6 +3591,50 @@ class AdminClientDummy(AdminClientABC):
         pass
 
 
+def _flatten_permission_requirements(
+    permissions: Sequence[Permission | Sequence[Permission]],
+) -> list[Permission]:
+    flat_permissions = []
+    for permission in permissions:
+        if isinstance(permission, Permission):
+            flat_permissions.append(permission)
+        elif permission:
+            flat_permissions.extend(permission)
+        else:
+            msg = "Permission alternative groups must not be empty."
+            raise ValueError(msg)
+    return flat_permissions
+
+
+async def _read_permission_response(
+    response: aiohttp.ClientResponse, field: str
+) -> list[Permission]:
+    msg = (
+        "Invalid permission listing response"
+        if field == "permissions"
+        else "Invalid permission check response"
+    )
+    try:
+        payload = await response.json()
+        permissions = payload.get(field) if isinstance(payload, dict) else None
+        if not isinstance(permissions, list):
+            raise InvalidPermissionResponse(msg)
+
+        parsed = []
+        for permission in permissions:
+            if not isinstance(permission, dict):
+                raise InvalidPermissionResponse(msg)
+            uri, action = permission.get("uri"), permission.get("action")
+            if not isinstance(uri, str) or not isinstance(action, str):
+                raise InvalidPermissionResponse(msg)
+            parsed.append(Permission.from_raw_uri(uri, action))
+        return parsed
+    except InvalidPermissionResponse:
+        raise
+    except (ValueError, aiohttp.ContentTypeError) as exc:
+        raise InvalidPermissionResponse(msg) from exc
+
+
 def _permission_check_key(permission: Permission) -> Permission:
     uri = permission.uri
     path = uri.path
@@ -3594,10 +3655,8 @@ async def _raise_for_status(resp: aiohttp.ClientResponse) -> None:
             # ignore any error with reading message body
             details = resp.reason  # type: ignore
         else:
-            try:
-                details = obj["error"]
-            except KeyError:
-                details = str(obj)
+            error = obj.get("error") if isinstance(obj, dict) else None
+            details = error if isinstance(error, str) else str(obj)
         raise aiohttp.ClientResponseError(
             resp.request_info,
             resp.history,

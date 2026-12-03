@@ -320,6 +320,14 @@ class Permission:
             action = Action(action)
         object.__setattr__(self, "action", action)
 
+    @classmethod
+    def from_raw_uri(cls, uri: str, action: Action | str) -> Self:
+        """Parse a permission URI without discarding empty queries or fragments."""
+        if "?" in uri or "#" in uri:
+            msg = "Permission URIs must not contain a query or fragment."
+            raise ValueError(msg)
+        return cls(uri, action)
+
     def with_manage_action(self) -> "Permission":
         return replace(self, action=Action.MANAGE)
 
