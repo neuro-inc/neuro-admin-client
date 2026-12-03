@@ -1182,9 +1182,15 @@ class AdminClientBase:
     async def get_missing_required_permissions(
         self, name: str, permissions: Sequence[Permission | Sequence[Permission]]
     ) -> Sequence[Permission]:
-        """Return missing requirements. Any permission can satisfy an inner sequence."""
+        """Return the permissions that belong to unsatisfied requirements.
+
+        The user must satisfy every top-level entry. Any permission can satisfy
+        an alternative group. Empty alternative groups raise ValueError.
+        """
         flat_permissions = _flatten_permission_requirements(permissions)
         missing = await self.get_missing_user_permissions(name, flat_permissions)
+        if not missing:
+            return missing
         missing_set = set(missing)
         required: set[Permission] = set()
         for permission in permissions:
@@ -3611,17 +3617,18 @@ async def _read_permission_response(
     try:
         payload = await response.json()
         permissions = payload.get(field) if isinstance(payload, dict) else None
-        if not isinstance(permissions, list) or any(
-            not isinstance(permission, dict)
-            or not isinstance(permission.get("uri"), str)
-            or not isinstance(permission.get("action"), str)
-            for permission in permissions
-        ):
+        if not isinstance(permissions, list):
             raise InvalidPermissionResponse(msg)
-        return [
-            Permission.from_raw_uri(permission["uri"], permission["action"])
-            for permission in permissions
-        ]
+
+        parsed = []
+        for permission in permissions:
+            if not isinstance(permission, dict):
+                raise InvalidPermissionResponse(msg)
+            uri, action = permission.get("uri"), permission.get("action")
+            if not isinstance(uri, str) or not isinstance(action, str):
+                raise InvalidPermissionResponse(msg)
+            parsed.append(Permission.from_raw_uri(uri, action))
+        return parsed
     except InvalidPermissionResponse:
         raise
     except (ValueError, aiohttp.ContentTypeError) as exc:
