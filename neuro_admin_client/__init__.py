@@ -1,4 +1,4 @@
-from . import entities
+from . import entities, models
 from .admin_client import (
     AdminClient,
     AdminClientBase,
@@ -9,6 +9,7 @@ from .admin_client import (
 from .auth_client import AuthClient
 from .bearer_auth import BearerAuth
 from .entities import *  # noqa: F403
+from .models import *  # noqa: F403
 from .security import (
     check_permissions,
     get_job_id_from_identity,
@@ -32,4 +33,5 @@ __all__ = [
     "parse_admin_base_url",
     "get_kind",
     *entities.__all__,
+    *models.__all__,
 ]

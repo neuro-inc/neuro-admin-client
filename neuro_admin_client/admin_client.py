@@ -6,14 +6,16 @@ from abc import abstractmethod
 from collections.abc import AsyncIterator, Sequence
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from dataclasses import asdict, dataclass, field
-from datetime import datetime
+from datetime import datetime, timezone
 from decimal import Decimal
 from types import TracebackType
 from typing import Any, Literal, overload
+from uuid import UUID
 
 import aiohttp
 from aiohttp.hdrs import AUTHORIZATION
 from multidict import CIMultiDict
+from pydantic import TypeAdapter
 from typing_extensions import Self
 from yarl import URL, Query
 
@@ -38,6 +40,19 @@ from neuro_admin_client.entities import (
     Quota,
     User,
     UserInfo,
+)
+
+from .models import (
+    ClusterSKU,
+    ProfileDefinition,
+    ProfileQuota,
+    QuotaPreview,
+    QuotaProfile,
+    QuotaProfileAudit,
+    QuotaProfileView,
+    SKUDefinition,
+    SKUMetric,
+    SKUSelector,
 )
 
 
@@ -67,6 +82,57 @@ GetUserRet = (
 
 
 class AdminClientABC(abc.ABC):
+    @abstractmethod
+    async def list_cluster_skus(self, cluster_name: str) -> list[ClusterSKU]: ...
+
+    @abstractmethod
+    async def get_cluster_sku(self, cluster_name: str, sku_id: UUID) -> ClusterSKU: ...
+
+    @abstractmethod
+    async def create_cluster_sku(
+        self, cluster_name: str, definition: SKUDefinition
+    ) -> ClusterSKU: ...
+
+    @abstractmethod
+    async def update_cluster_sku(
+        self, cluster_name: str, sku_id: UUID, definition: SKUDefinition
+    ) -> ClusterSKU: ...
+
+    @abstractmethod
+    async def delete_cluster_sku(self, cluster_name: str, sku_id: UUID) -> None: ...
+
+    @abstractmethod
+    async def list_quota_profiles(self) -> list[QuotaProfileView]: ...
+
+    @abstractmethod
+    async def get_quota_profile(self, profile_id: UUID) -> QuotaProfileView: ...
+
+    @abstractmethod
+    async def create_quota_profile(
+        self, definition: ProfileDefinition
+    ) -> QuotaProfileView: ...
+
+    @abstractmethod
+    async def update_quota_profile(
+        self, profile_id: UUID, definition: ProfileDefinition
+    ) -> QuotaProfileView: ...
+
+    @abstractmethod
+    async def delete_quota_profile(self, profile_id: UUID) -> None: ...
+
+    @abstractmethod
+    async def duplicate_quota_profile(
+        self, profile_id: UUID, *, name: str | None = None
+    ) -> QuotaProfileView: ...
+
+    @abstractmethod
+    async def confirm_quota_profile(self, profile_id: UUID) -> QuotaProfileView: ...
+
+    @abstractmethod
+    async def get_quota_profile_audit(
+        self, profile_id: UUID
+    ) -> list[QuotaProfileAudit]: ...
+
     @abstractmethod
     async def __aenter__(self) -> Self:
         pass
@@ -865,6 +931,126 @@ class InvalidPermissionResponse(ValueError):
 
 
 class AdminClientBase:
+    async def list_cluster_skus(self, cluster_name: str) -> list[ClusterSKU]:
+        async with self._request(
+            "GET", f"clusters/{cluster_name}/skus", raise_for_status=False
+        ) as resp:
+            await _raise_for_status(resp)
+            return TypeAdapter(list[ClusterSKU]).validate_python(await resp.json())
+
+    async def get_cluster_sku(self, cluster_name: str, sku_id: UUID) -> ClusterSKU:
+        async with self._request(
+            "GET", f"clusters/{cluster_name}/skus/{sku_id}", raise_for_status=False
+        ) as resp:
+            await _raise_for_status(resp)
+            return ClusterSKU.model_validate(await resp.json())
+
+    async def create_cluster_sku(
+        self, cluster_name: str, definition: SKUDefinition
+    ) -> ClusterSKU:
+        async with self._request(
+            "POST",
+            f"clusters/{cluster_name}/skus",
+            raise_for_status=False,
+            json=definition.model_dump(mode="json"),
+        ) as resp:
+            await _raise_for_status(resp)
+            return ClusterSKU.model_validate(await resp.json())
+
+    async def update_cluster_sku(
+        self, cluster_name: str, sku_id: UUID, definition: SKUDefinition
+    ) -> ClusterSKU:
+        async with self._request(
+            "PUT",
+            f"clusters/{cluster_name}/skus/{sku_id}",
+            raise_for_status=False,
+            json=definition.model_dump(mode="json"),
+        ) as resp:
+            await _raise_for_status(resp)
+            return ClusterSKU.model_validate(await resp.json())
+
+    async def delete_cluster_sku(self, cluster_name: str, sku_id: UUID) -> None:
+        async with self._request(
+            "DELETE", f"clusters/{cluster_name}/skus/{sku_id}", raise_for_status=False
+        ) as resp:
+            await _raise_for_status(resp)
+
+    async def list_quota_profiles(self) -> list[QuotaProfileView]:
+        async with self._request(
+            "GET", "quota_profiles", raise_for_status=False
+        ) as resp:
+            await _raise_for_status(resp)
+            return TypeAdapter(list[QuotaProfileView]).validate_python(
+                await resp.json()
+            )
+
+    async def get_quota_profile(self, profile_id: UUID) -> QuotaProfileView:
+        async with self._request(
+            "GET", f"quota_profiles/{profile_id}", raise_for_status=False
+        ) as resp:
+            await _raise_for_status(resp)
+            return QuotaProfileView.model_validate(await resp.json())
+
+    async def create_quota_profile(
+        self, definition: ProfileDefinition
+    ) -> QuotaProfileView:
+        async with self._request(
+            "POST",
+            "quota_profiles",
+            raise_for_status=False,
+            json=definition.model_dump(mode="json", exclude_none=True),
+        ) as resp:
+            await _raise_for_status(resp)
+            return QuotaProfileView.model_validate(await resp.json())
+
+    async def update_quota_profile(
+        self, profile_id: UUID, definition: ProfileDefinition
+    ) -> QuotaProfileView:
+        async with self._request(
+            "PUT",
+            f"quota_profiles/{profile_id}",
+            raise_for_status=False,
+            json=definition.model_dump(mode="json", exclude_none=True),
+        ) as resp:
+            await _raise_for_status(resp)
+            return QuotaProfileView.model_validate(await resp.json())
+
+    async def delete_quota_profile(self, profile_id: UUID) -> None:
+        async with self._request(
+            "DELETE", f"quota_profiles/{profile_id}", raise_for_status=False
+        ) as resp:
+            await _raise_for_status(resp)
+
+    async def duplicate_quota_profile(
+        self, profile_id: UUID, *, name: str | None = None
+    ) -> QuotaProfileView:
+        async with self._request(
+            "POST",
+            f"quota_profiles/{profile_id}/duplicate",
+            raise_for_status=False,
+            json={"name": name} if name is not None else {},
+        ) as resp:
+            await _raise_for_status(resp)
+            return QuotaProfileView.model_validate(await resp.json())
+
+    async def confirm_quota_profile(self, profile_id: UUID) -> QuotaProfileView:
+        async with self._request(
+            "POST", f"quota_profiles/{profile_id}/confirm", raise_for_status=False
+        ) as resp:
+            await _raise_for_status(resp)
+            return QuotaProfileView.model_validate(await resp.json())
+
+    async def get_quota_profile_audit(
+        self, profile_id: UUID
+    ) -> list[QuotaProfileAudit]:
+        async with self._request(
+            "GET", f"quota_profiles/{profile_id}/audit", raise_for_status=False
+        ) as resp:
+            await _raise_for_status(resp)
+            return TypeAdapter(list[QuotaProfileAudit]).validate_python(
+                await resp.json()
+            )
+
     @abc.abstractmethod
     def _request(
         self,
@@ -2700,6 +2886,107 @@ class AdminClient(AdminClientBase, AdminClientABC):
 
 
 class AdminClientDummy(AdminClientABC):
+    async def list_cluster_skus(self, cluster_name: str) -> list[ClusterSKU]:
+        return [self.DUMMY_CLUSTER_SKU]
+
+    async def get_cluster_sku(self, cluster_name: str, sku_id: UUID) -> ClusterSKU:
+        return self.DUMMY_CLUSTER_SKU
+
+    async def create_cluster_sku(
+        self, cluster_name: str, definition: SKUDefinition
+    ) -> ClusterSKU:
+        return self.DUMMY_CLUSTER_SKU
+
+    async def update_cluster_sku(
+        self, cluster_name: str, sku_id: UUID, definition: SKUDefinition
+    ) -> ClusterSKU:
+        return self.DUMMY_CLUSTER_SKU
+
+    async def delete_cluster_sku(self, cluster_name: str, sku_id: UUID) -> None:
+        pass
+
+    DUMMY_CLUSTER_SKU = ClusterSKU(
+        id=UUID(int=1),
+        cluster_name="default",
+        service="compute",
+        tier="default",
+        metric=SKUMetric(name="cpu", unit="count"),
+        internal_metric=SKUMetric(name="cpu", unit="count"),
+        name="cpu-allocation",
+    )
+
+    async def list_quota_profiles(self) -> list[QuotaProfileView]:
+        return [self.DUMMY_QUOTA_PROFILE]
+
+    async def get_quota_profile(self, profile_id: UUID) -> QuotaProfileView:
+        return self.DUMMY_QUOTA_PROFILE
+
+    async def create_quota_profile(
+        self, definition: ProfileDefinition
+    ) -> QuotaProfileView:
+        return self.DUMMY_QUOTA_PROFILE
+
+    async def update_quota_profile(
+        self, profile_id: UUID, definition: ProfileDefinition
+    ) -> QuotaProfileView:
+        return self.DUMMY_QUOTA_PROFILE
+
+    async def delete_quota_profile(self, profile_id: UUID) -> None:
+        pass
+
+    async def duplicate_quota_profile(
+        self, profile_id: UUID, *, name: str | None = None
+    ) -> QuotaProfileView:
+        return self.DUMMY_QUOTA_PROFILE
+
+    async def confirm_quota_profile(self, profile_id: UUID) -> QuotaProfileView:
+        return self.DUMMY_QUOTA_PROFILE
+
+    async def get_quota_profile_audit(
+        self, profile_id: UUID
+    ) -> list[QuotaProfileAudit]:
+        return [self.DUMMY_QUOTA_PROFILE_AUDIT]
+
+    # Like the other dummy entities, these fixtures are stateless.
+    # Lifecycle, authorization, and SKU validation belong in API-backed tests.
+    DUMMY_QUOTA_PROFILE = QuotaProfileView(
+        id=UUID(int=1),
+        name="default-cpu",
+        cluster_name="default",
+        quotas=(
+            ProfileQuota(
+                name="cpu",
+                selectors=(SKUSelector(service="compute", metric="cpu"),),
+                expected_unit="count",
+                limit=Decimal("4"),
+                mode="hard",
+            ),
+        ),
+        version=1,
+        status="draft",
+        created_at=datetime(2026, 1, 1, tzinfo=timezone.utc),
+        updated_at=datetime(2026, 1, 1, tzinfo=timezone.utc),
+        preview=(
+            QuotaPreview(
+                quota="cpu",
+                sku_ids=(),
+                empty_selector_indexes=(0,),
+                incompatible_sku_ids=(),
+            ),
+        ),
+    )
+    DUMMY_QUOTA_PROFILE_AUDIT = QuotaProfileAudit(
+        id=1,
+        profile_id=DUMMY_QUOTA_PROFILE.id,
+        actor="user",
+        action="create",
+        recorded_at=DUMMY_QUOTA_PROFILE.created_at,
+        before=None,
+        after=QuotaProfile.model_validate(
+            DUMMY_QUOTA_PROFILE.model_dump(exclude={"preview"})
+        ),
+    )
+
     DUMMY_USER = User(
         name="user",
         email="email@example.com",
