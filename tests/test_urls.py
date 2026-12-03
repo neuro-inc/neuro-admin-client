@@ -30,6 +30,8 @@ def test_parse_admin_base_url(value: str) -> None:
         " https://admin",
         "https://admin\x00",
         "https://admin\x7f",
+        "https://admin/path\x80",
+        "https://admin/path\x9f",
         "https://untrusted:secret@admin",
         "https://@admin",
         "https://admin?",
