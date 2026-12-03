@@ -9,7 +9,7 @@ def parse_admin_base_url(value: str | URL) -> URL:
     msg = "Platform Admin URL is invalid."
     try:
         raw = str(value)
-        if any(c.isspace() or ord(c) < 32 or ord(c) == 127 for c in raw):
+        if any(c.isspace() or ord(c) < 0x20 or 0x7F <= ord(c) <= 0x9F for c in raw):
             raise ValueError(msg)
         url = value if isinstance(value, URL) else URL(value)
         host = url.host
