@@ -15,6 +15,7 @@ from .security import (
     get_kind,
     get_untrusted_user_name,
 )
+from .urls import parse_admin_base_url
 
 
 __all__ = [
@@ -28,6 +29,7 @@ __all__ = [
     "BearerAuth",
     "get_untrusted_user_name",
     "get_job_id_from_identity",
+    "parse_admin_base_url",
     "get_kind",
     *entities.__all__,
 ]
