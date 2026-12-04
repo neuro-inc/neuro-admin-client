@@ -13,6 +13,7 @@ dependencies = [
     "aiohttp-security>=0.5.0",
     "python-jose>=3.5.0",
     "typing-extensions>=4.16.0",
+    "pydantic>=2.12,<3",
 ]
 dynamic = ["version"]
 license = "Apache-2.0"
