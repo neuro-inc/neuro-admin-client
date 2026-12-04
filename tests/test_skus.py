@@ -1,4 +1,6 @@
+from collections.abc import Awaitable
 from typing import Any
+from unittest.mock import patch
 from uuid import UUID
 
 import aiohttp
@@ -6,6 +8,7 @@ import pytest
 from aiohttp import web
 from pydantic import ValidationError
 from pytest_aiohttp import AiohttpServer
+from yarl import URL
 
 from neuro_admin_client import AdminClient, AdminClientDummy, ClusterSKU, SKUDefinition
 
@@ -22,11 +25,13 @@ DEFINITION: dict[str, Any] = {
 SKU = {**DEFINITION, "id": str(SKU_ID), "cluster_name": "dev"}
 
 
+@pytest.mark.parametrize("cluster_name", ["dev", "us-east-1", "cluster.example"])
 @pytest.mark.parametrize("use_response", [False, True])
 async def test_sku_http_contract(
-    aiohttp_server: AiohttpServer, use_response: bool
+    aiohttp_server: AiohttpServer, use_response: bool, cluster_name: str
 ) -> None:
     requests: list[tuple[str, str, object]] = []
+    sku_payload = {**SKU, "cluster_name": cluster_name}
 
     async def handler(request: web.Request) -> web.Response:
         assert request.headers["Authorization"] == "Bearer test-token"
@@ -35,28 +40,33 @@ async def test_sku_http_contract(
         if request.method == "DELETE":
             return web.Response(status=204)
         if request.method == "GET" and request.path.endswith("/skus"):
-            return web.json_response([SKU])
-        return web.json_response(SKU, status=201 if request.method == "POST" else 200)
+            return web.json_response([sku_payload])
+        return web.json_response(
+            sku_payload, status=201 if request.method == "POST" else 200
+        )
 
     app = web.Application()
     app.router.add_route("*", "/apis/admin/v1/{path:.*}", handler)
     server = await aiohttp_server(app)
     definition = SKUDefinition.model_validate(DEFINITION)
-    expected = ClusterSKU.model_validate(SKU)
+    expected = ClusterSKU.model_validate(sku_payload)
     async with AdminClient(
         base_url=server.make_url("/apis/admin/v1"), service_token="test-token"
     ) as client:
-        assert await client.list_cluster_skus("dev") == [expected]
-        sku = await client.get_cluster_sku("dev", SKU_ID)
+        assert await client.list_cluster_skus(cluster_name) == [expected]
+        sku = await client.get_cluster_sku(cluster_name, SKU_ID)
         assert sku == expected
         request_definition = sku if use_response else definition
-        assert await client.create_cluster_sku("dev", request_definition) == expected
         assert (
-            await client.update_cluster_sku("dev", SKU_ID, request_definition)
+            await client.create_cluster_sku(cluster_name, request_definition)
             == expected
         )
-        await client.delete_cluster_sku("dev", SKU_ID)
-    path = "/apis/admin/v1/clusters/dev/skus"
+        assert (
+            await client.update_cluster_sku(cluster_name, SKU_ID, request_definition)
+            == expected
+        )
+        await client.delete_cluster_sku(cluster_name, SKU_ID)
+    path = f"/apis/admin/v1/clusters/{cluster_name}/skus"
     assert requests == [
         ("GET", path, None),
         ("GET", f"{path}/{SKU_ID}", None),
@@ -82,6 +92,53 @@ async def test_sku_server_errors(aiohttp_server: AiohttpServer, status: int) -> 
         ) as error:
             await client.delete_cluster_sku("dev", SKU_ID)
         assert error.value.status == status
+
+
+@pytest.mark.parametrize("operation", ["list", "get", "create", "update", "delete"])
+@pytest.mark.parametrize(
+    "cluster_name",
+    [
+        "",
+        ".",
+        "..",
+        "dev/../other",
+        "../other",
+        "/other",
+        "dev%2F..%2Fother",
+        "dev\\..\\other",
+        "dev?other",
+        "dev#other",
+        "dev\n",
+        " dev",
+        "dev\x00",
+        "dev\x7f",
+        "dev\x85",
+    ],
+)
+async def test_invalid_cluster_never_sends_sku_request(
+    operation: str, cluster_name: str
+) -> None:
+    definition = SKUDefinition.model_validate(DEFINITION)
+    async with AdminClient(
+        base_url=URL("https://admin.example/apis/admin/v1")
+    ) as client:
+        call: Awaitable[object]
+        if operation == "list":
+            call = client.list_cluster_skus(cluster_name)
+        elif operation == "get":
+            call = client.get_cluster_sku(cluster_name, SKU_ID)
+        elif operation == "create":
+            call = client.create_cluster_sku(cluster_name, definition)
+        elif operation == "update":
+            call = client.update_cluster_sku(cluster_name, SKU_ID, definition)
+        else:
+            call = client.delete_cluster_sku(cluster_name, SKU_ID)
+        with (
+            patch.object(client, "_request") as request,
+            pytest.raises(ValueError, match="Cluster name"),
+        ):
+            await call
+        request.assert_not_called()
 
 
 @pytest.mark.parametrize(
@@ -111,3 +168,11 @@ async def test_dummy_skus_are_usable_without_api() -> None:
         assert await client.update_cluster_sku("default", sku.id, definition) == sku
         await client.delete_cluster_sku("default", sku.id)
         assert sku.model_dump(mode="json")["metric"]["unit"] == "count"
+        profile = (await client.list_quota_profiles())[0]
+        quota = profile.quotas[0]
+        assert quota.selectors[0].service == sku.service
+        assert quota.selectors[0].metric == sku.metric.name
+        assert quota.expected_unit == sku.metric.unit
+        assert profile.preview[0].sku_ids == (sku.id,)
+        assert profile.preview[0].empty_selector_indexes == ()
+        assert profile.preview[0].incompatible_sku_ids == ()

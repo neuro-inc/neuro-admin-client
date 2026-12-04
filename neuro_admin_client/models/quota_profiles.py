@@ -25,7 +25,7 @@ QuotaName = Annotated[
     str, StringConstraints(strict=True, min_length=1, max_length=256, pattern=r"\S")
 ]
 QuotaLimit = Annotated[Decimal, Field(ge=0, allow_inf_nan=False)]
-_anchor_text = TypeAdapter(
+_anchor_text: TypeAdapter[str] = TypeAdapter(
     Annotated[str, StringConstraints(strict=True, pattern=r"^\d{4}-\d{2}-\d{2}[Tt ]")]
 )
 

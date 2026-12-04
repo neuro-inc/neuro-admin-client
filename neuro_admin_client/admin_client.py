@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import abc
 import asyncio
+import re
 from abc import abstractmethod
 from collections.abc import AsyncIterator, Sequence
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
@@ -931,16 +932,27 @@ class InvalidPermissionResponse(ValueError):
 
 
 class AdminClientBase:
+    @staticmethod
+    def _cluster_skus_path(cluster_name: str) -> str:
+        if cluster_name in {".", ".."} or not re.fullmatch(
+            r"[A-Za-z0-9._~-]+", cluster_name
+        ):
+            msg = "Cluster name must be a single URL-safe path segment."
+            raise ValueError(msg)
+        return f"clusters/{cluster_name}/skus"
+
     async def list_cluster_skus(self, cluster_name: str) -> list[ClusterSKU]:
         async with self._request(
-            "GET", f"clusters/{cluster_name}/skus", raise_for_status=False
+            "GET", self._cluster_skus_path(cluster_name), raise_for_status=False
         ) as resp:
             await _raise_for_status(resp)
             return TypeAdapter(list[ClusterSKU]).validate_python(await resp.json())
 
     async def get_cluster_sku(self, cluster_name: str, sku_id: UUID) -> ClusterSKU:
         async with self._request(
-            "GET", f"clusters/{cluster_name}/skus/{sku_id}", raise_for_status=False
+            "GET",
+            f"{self._cluster_skus_path(cluster_name)}/{sku_id}",
+            raise_for_status=False,
         ) as resp:
             await _raise_for_status(resp)
             return ClusterSKU.model_validate(await resp.json())
@@ -950,7 +962,7 @@ class AdminClientBase:
     ) -> ClusterSKU:
         async with self._request(
             "POST",
-            f"clusters/{cluster_name}/skus",
+            self._cluster_skus_path(cluster_name),
             raise_for_status=False,
             json=TypeAdapter(SKUDefinition).dump_python(definition, mode="json"),
         ) as resp:
@@ -962,7 +974,7 @@ class AdminClientBase:
     ) -> ClusterSKU:
         async with self._request(
             "PUT",
-            f"clusters/{cluster_name}/skus/{sku_id}",
+            f"{self._cluster_skus_path(cluster_name)}/{sku_id}",
             raise_for_status=False,
             json=TypeAdapter(SKUDefinition).dump_python(definition, mode="json"),
         ) as resp:
@@ -971,7 +983,9 @@ class AdminClientBase:
 
     async def delete_cluster_sku(self, cluster_name: str, sku_id: UUID) -> None:
         async with self._request(
-            "DELETE", f"clusters/{cluster_name}/skus/{sku_id}", raise_for_status=False
+            "DELETE",
+            f"{self._cluster_skus_path(cluster_name)}/{sku_id}",
+            raise_for_status=False,
         ) as resp:
             await _raise_for_status(resp)
 
@@ -2973,8 +2987,8 @@ class AdminClientDummy(AdminClientABC):
         preview=(
             QuotaPreview(
                 quota="cpu",
-                sku_ids=(),
-                empty_selector_indexes=(0,),
+                sku_ids=(DUMMY_CLUSTER_SKU.id,),
+                empty_selector_indexes=(),
                 incompatible_sku_ids=(),
             ),
         ),
