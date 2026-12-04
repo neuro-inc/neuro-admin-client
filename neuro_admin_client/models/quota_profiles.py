@@ -52,11 +52,20 @@ class SKUSelector(QuotaModel):
 
     @model_validator(mode="after")
     def validate_selection(self) -> Self:
-        selected = self.model_dump(exclude_none=True)
-        if not selected:
+        has_template_fields = any(
+            value is not None
+            for value in (
+                self.cluster_name,
+                self.service,
+                self.tier,
+                self.metric,
+                self.internal_metric,
+            )
+        )
+        if self.sku_id is None and not has_template_fields:
             msg = "A selector must contain at least one field."
             raise ValueError(msg)
-        if self.sku_id is not None and len(selected) != 1:
+        if self.sku_id is not None and has_template_fields:
             msg = "An exact SKU selector cannot contain template fields."
             raise ValueError(msg)
         return self

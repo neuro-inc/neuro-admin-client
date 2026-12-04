@@ -59,6 +59,11 @@ from .models import (
 
 _EMPTY_QUOTA = Quota()
 _EMPTY_BALANCE = Balance()
+_CLUSTER_SKUS_ADAPTER = TypeAdapter(list[ClusterSKU])
+_SKU_DEFINITION_ADAPTER = TypeAdapter(SKUDefinition)
+_QUOTA_PROFILES_ADAPTER = TypeAdapter(list[QuotaProfileView])
+_PROFILE_DEFINITION_ADAPTER = TypeAdapter(ProfileDefinition)
+_QUOTA_PROFILE_AUDIT_ADAPTER = TypeAdapter(list[QuotaProfileAudit])
 
 
 def _to_query_bool(flag: bool) -> str:
@@ -942,132 +947,128 @@ class AdminClientBase:
         return f"clusters/{cluster_name}/skus"
 
     async def list_cluster_skus(self, cluster_name: str) -> list[ClusterSKU]:
-        async with self._request(
-            "GET", self._cluster_skus_path(cluster_name), raise_for_status=False
+        async with self._request_with_error_details(
+            "GET", self._cluster_skus_path(cluster_name)
         ) as resp:
-            await _raise_for_status(resp)
-            return TypeAdapter(list[ClusterSKU]).validate_python(await resp.json())
+            return _CLUSTER_SKUS_ADAPTER.validate_python(
+                await resp.json(), extra="ignore"
+            )
 
     async def get_cluster_sku(self, cluster_name: str, sku_id: UUID) -> ClusterSKU:
-        async with self._request(
+        async with self._request_with_error_details(
             "GET",
-            f"{self._cluster_skus_path(cluster_name)}/{sku_id}",
-            raise_for_status=False,
+            f"{self._cluster_skus_path(cluster_name)}/{UUID(str(sku_id))}",
         ) as resp:
-            await _raise_for_status(resp)
-            return ClusterSKU.model_validate(await resp.json())
+            return ClusterSKU.model_validate(await resp.json(), extra="ignore")
 
     async def create_cluster_sku(
         self, cluster_name: str, definition: SKUDefinition
     ) -> ClusterSKU:
-        async with self._request(
+        async with self._request_with_error_details(
             "POST",
             self._cluster_skus_path(cluster_name),
-            raise_for_status=False,
-            json=TypeAdapter(SKUDefinition).dump_python(definition, mode="json"),
+            json=_SKU_DEFINITION_ADAPTER.dump_python(definition, mode="json"),
         ) as resp:
-            await _raise_for_status(resp)
-            return ClusterSKU.model_validate(await resp.json())
+            return ClusterSKU.model_validate(await resp.json(), extra="ignore")
 
     async def update_cluster_sku(
         self, cluster_name: str, sku_id: UUID, definition: SKUDefinition
     ) -> ClusterSKU:
-        async with self._request(
+        async with self._request_with_error_details(
             "PUT",
-            f"{self._cluster_skus_path(cluster_name)}/{sku_id}",
-            raise_for_status=False,
-            json=TypeAdapter(SKUDefinition).dump_python(definition, mode="json"),
+            f"{self._cluster_skus_path(cluster_name)}/{UUID(str(sku_id))}",
+            json=_SKU_DEFINITION_ADAPTER.dump_python(definition, mode="json"),
         ) as resp:
-            await _raise_for_status(resp)
-            return ClusterSKU.model_validate(await resp.json())
+            return ClusterSKU.model_validate(await resp.json(), extra="ignore")
 
     async def delete_cluster_sku(self, cluster_name: str, sku_id: UUID) -> None:
-        async with self._request(
+        async with self._request_with_error_details(
             "DELETE",
-            f"{self._cluster_skus_path(cluster_name)}/{sku_id}",
-            raise_for_status=False,
-        ) as resp:
-            await _raise_for_status(resp)
+            f"{self._cluster_skus_path(cluster_name)}/{UUID(str(sku_id))}",
+        ):
+            pass
 
     async def list_quota_profiles(self) -> list[QuotaProfileView]:
-        async with self._request(
-            "GET", "quota_profiles", raise_for_status=False
-        ) as resp:
-            await _raise_for_status(resp)
-            return TypeAdapter(list[QuotaProfileView]).validate_python(
-                await resp.json()
+        async with self._request_with_error_details("GET", "quota_profiles") as resp:
+            return _QUOTA_PROFILES_ADAPTER.validate_python(
+                await resp.json(), extra="ignore"
             )
 
     async def get_quota_profile(self, profile_id: UUID) -> QuotaProfileView:
-        async with self._request(
-            "GET", f"quota_profiles/{profile_id}", raise_for_status=False
+        async with self._request_with_error_details(
+            "GET", f"quota_profiles/{UUID(str(profile_id))}"
         ) as resp:
-            await _raise_for_status(resp)
-            return QuotaProfileView.model_validate(await resp.json())
+            return QuotaProfileView.model_validate(await resp.json(), extra="ignore")
 
     async def create_quota_profile(
         self, definition: ProfileDefinition
     ) -> QuotaProfileView:
-        async with self._request(
+        async with self._request_with_error_details(
             "POST",
             "quota_profiles",
-            raise_for_status=False,
-            json=TypeAdapter(ProfileDefinition).dump_python(
+            json=_PROFILE_DEFINITION_ADAPTER.dump_python(
                 definition, mode="json", exclude_none=True
             ),
         ) as resp:
-            await _raise_for_status(resp)
-            return QuotaProfileView.model_validate(await resp.json())
+            return QuotaProfileView.model_validate(await resp.json(), extra="ignore")
 
     async def update_quota_profile(
         self, profile_id: UUID, definition: ProfileDefinition
     ) -> QuotaProfileView:
-        async with self._request(
+        async with self._request_with_error_details(
             "PUT",
-            f"quota_profiles/{profile_id}",
-            raise_for_status=False,
-            json=TypeAdapter(ProfileDefinition).dump_python(
+            f"quota_profiles/{UUID(str(profile_id))}",
+            json=_PROFILE_DEFINITION_ADAPTER.dump_python(
                 definition, mode="json", exclude_none=True
             ),
         ) as resp:
-            await _raise_for_status(resp)
-            return QuotaProfileView.model_validate(await resp.json())
+            return QuotaProfileView.model_validate(await resp.json(), extra="ignore")
 
     async def delete_quota_profile(self, profile_id: UUID) -> None:
-        async with self._request(
-            "DELETE", f"quota_profiles/{profile_id}", raise_for_status=False
-        ) as resp:
-            await _raise_for_status(resp)
+        async with self._request_with_error_details(
+            "DELETE", f"quota_profiles/{UUID(str(profile_id))}"
+        ):
+            pass
 
     async def duplicate_quota_profile(
         self, profile_id: UUID, *, name: str | None = None
     ) -> QuotaProfileView:
-        async with self._request(
+        async with self._request_with_error_details(
             "POST",
-            f"quota_profiles/{profile_id}/duplicate",
-            raise_for_status=False,
+            f"quota_profiles/{UUID(str(profile_id))}/duplicate",
             json={"name": name} if name is not None else {},
         ) as resp:
-            await _raise_for_status(resp)
-            return QuotaProfileView.model_validate(await resp.json())
+            return QuotaProfileView.model_validate(await resp.json(), extra="ignore")
 
     async def confirm_quota_profile(self, profile_id: UUID) -> QuotaProfileView:
-        async with self._request(
-            "POST", f"quota_profiles/{profile_id}/confirm", raise_for_status=False
+        async with self._request_with_error_details(
+            "POST", f"quota_profiles/{UUID(str(profile_id))}/confirm"
         ) as resp:
-            await _raise_for_status(resp)
-            return QuotaProfileView.model_validate(await resp.json())
+            return QuotaProfileView.model_validate(await resp.json(), extra="ignore")
 
     async def get_quota_profile_audit(
         self, profile_id: UUID
     ) -> list[QuotaProfileAudit]:
+        async with self._request_with_error_details(
+            "GET", f"quota_profiles/{UUID(str(profile_id))}/audit"
+        ) as resp:
+            return _QUOTA_PROFILE_AUDIT_ADAPTER.validate_python(
+                await resp.json(), extra="ignore"
+            )
+
+    @asynccontextmanager
+    async def _request_with_error_details(
+        self,
+        method: str,
+        path: str,
+        *,
+        json: dict[str, Any] | None = None,
+    ) -> AsyncIterator[aiohttp.ClientResponse]:
         async with self._request(
-            "GET", f"quota_profiles/{profile_id}/audit", raise_for_status=False
+            method, path, json=json, raise_for_status=False
         ) as resp:
             await _raise_for_status(resp)
-            return TypeAdapter(list[QuotaProfileAudit]).validate_python(
-                await resp.json()
-            )
+            yield resp
 
     @abc.abstractmethod
     def _request(

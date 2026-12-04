@@ -1,5 +1,5 @@
 from collections.abc import Awaitable
-from typing import Any
+from typing import Any, cast
 from unittest.mock import patch
 from uuid import UUID
 
@@ -27,11 +27,24 @@ SKU = {**DEFINITION, "id": str(SKU_ID), "cluster_name": "dev"}
 
 @pytest.mark.parametrize("cluster_name", ["dev", "us-east-1", "cluster.example"])
 @pytest.mark.parametrize("use_response", [False, True])
+@pytest.mark.parametrize("extra_fields", [False, True])
 async def test_sku_http_contract(
-    aiohttp_server: AiohttpServer, use_response: bool, cluster_name: str
+    aiohttp_server: AiohttpServer,
+    use_response: bool,
+    cluster_name: str,
+    extra_fields: bool,
 ) -> None:
     requests: list[tuple[str, str, object]] = []
     sku_payload = {**SKU, "cluster_name": cluster_name}
+
+    expected = ClusterSKU.model_validate(sku_payload)
+    if extra_fields:
+        sku_payload = {
+            **sku_payload,
+            "future": True,
+            "metric": {**DEFINITION["metric"], "future": True},
+            "internal_metric": {**DEFINITION["internal_metric"], "future": True},
+        }
 
     async def handler(request: web.Request) -> web.Response:
         assert request.headers["Authorization"] == "Bearer test-token"
@@ -49,7 +62,6 @@ async def test_sku_http_contract(
     app.router.add_route("*", "/apis/admin/v1/{path:.*}", handler)
     server = await aiohttp_server(app)
     definition = SKUDefinition.model_validate(DEFINITION)
-    expected = ClusterSKU.model_validate(sku_payload)
     async with AdminClient(
         base_url=server.make_url("/apis/admin/v1"), service_token="test-token"
     ) as client:
@@ -176,3 +188,36 @@ async def test_dummy_skus_are_usable_without_api() -> None:
         assert profile.preview[0].sku_ids == (sku.id,)
         assert profile.preview[0].empty_selector_indexes == ()
         assert profile.preview[0].incompatible_sku_ids == ()
+
+
+@pytest.mark.parametrize("operation", ["get", "update", "delete"])
+@pytest.mark.parametrize(
+    "sku_id", ["../other", "../../..", "id?query", "id#fragment", "not-a-uuid"]
+)
+async def test_invalid_sku_id_never_sends_request(operation: str, sku_id: str) -> None:
+    # Deliberately bypass static typing to exercise inputs from untyped callers.
+    invalid_id = cast(UUID, sku_id)
+    async with AdminClient(base_url=URL("https://admin.example")) as client:
+        call: Awaitable[object]
+        if operation == "get":
+            call = client.get_cluster_sku("dev", invalid_id)
+        elif operation == "update":
+            call = client.update_cluster_sku(
+                "dev", invalid_id, SKUDefinition.model_validate(DEFINITION)
+            )
+        else:
+            call = client.delete_cluster_sku("dev", invalid_id)
+        with (
+            patch.object(client, "_request") as request,
+            pytest.raises(ValueError, match="UUID"),
+        ):
+            await call
+        request.assert_not_called()
+
+
+@pytest.mark.parametrize("metric", ["metric", "internal_metric"])
+def test_sku_request_rejects_unknown_nested_fields(metric: str) -> None:
+    with pytest.raises(ValidationError):
+        SKUDefinition.model_validate(
+            {**DEFINITION, metric: {**DEFINITION[metric], "future": True}}
+        )

@@ -1,5 +1,8 @@
+from collections.abc import Awaitable
+from copy import deepcopy
 from decimal import Decimal
-from typing import Any
+from typing import Any, cast
+from unittest.mock import patch
 from uuid import UUID
 
 import aiohttp
@@ -7,8 +10,14 @@ import pytest
 from aiohttp import web
 from pydantic import ValidationError
 from pytest_aiohttp import AiohttpServer
+from yarl import URL
 
-from neuro_admin_client import AdminClient, AdminClientDummy, ProfileDefinition
+from neuro_admin_client import (
+    AdminClient,
+    AdminClientDummy,
+    ProfileDefinition,
+    SKUSelector,
+)
 
 
 PROFILE_ID = UUID("bb850b7a-5a39-4a06-bc72-91e415187b2f")
@@ -46,11 +55,20 @@ PROFILE: dict[str, Any] = {
 
 
 @pytest.mark.parametrize("use_response", [False, True])
+@pytest.mark.parametrize("extra_fields", [False, True])
 async def test_profile_http_contract(
-    aiohttp_server: AiohttpServer, use_response: bool
+    aiohttp_server: AiohttpServer, use_response: bool, extra_fields: bool
 ) -> None:
     requests: list[tuple[str, str, object]] = []
-    snapshot = {key: value for key, value in PROFILE.items() if key != "preview"}
+    profile_payload = deepcopy(PROFILE)
+    if extra_fields:
+        profile_payload["future"] = True
+        profile_payload["quotas"][0]["future"] = True
+        profile_payload["quotas"][0]["selectors"][0]["future"] = True
+        profile_payload["preview"][0]["future"] = True
+    snapshot = {
+        key: value for key, value in profile_payload.items() if key != "preview"
+    }
     audit = {
         "id": 1,
         "profile_id": str(PROFILE_ID),
@@ -61,6 +79,9 @@ async def test_profile_http_contract(
         "after": snapshot,
     }
 
+    if extra_fields:
+        audit["future"] = True
+
     async def handler(request: web.Request) -> web.Response:
         assert request.headers["Authorization"] == "Bearer test-token"
         body = await request.json() if request.can_read_body else None
@@ -70,9 +91,9 @@ async def test_profile_http_contract(
         if request.path.endswith("/audit"):
             return web.json_response([audit])
         if request.method == "GET" and request.path.endswith("/quota_profiles"):
-            return web.json_response([PROFILE])
+            return web.json_response([profile_payload])
         return web.json_response(
-            PROFILE, status=201 if request.method == "POST" else 200
+            profile_payload, status=201 if request.method == "POST" else 200
         )
 
     app = web.Application()
@@ -194,3 +215,81 @@ def test_window_serialization(window: dict[str, object]) -> None:
     payload = {**DEFINITION, "quotas": [{**DEFINITION["quotas"][0], "window": window}]}
     definition = ProfileDefinition.model_validate(payload)
     assert definition.model_dump(mode="json", exclude_none=True) == payload
+
+
+@pytest.mark.parametrize(
+    "operation", ["get", "update", "delete", "duplicate", "confirm", "audit"]
+)
+@pytest.mark.parametrize(
+    "profile_id",
+    ["../clusters/prod", "../../..", "id?query", "id#fragment", "not-a-uuid"],
+)
+async def test_invalid_profile_id_never_sends_request(
+    operation: str, profile_id: str
+) -> None:
+    # Deliberately bypass static typing to exercise inputs from untyped callers.
+    invalid_id = cast(UUID, profile_id)
+    async with AdminClient(base_url=URL("https://admin.example")) as client:
+        call: Awaitable[object]
+        if operation == "get":
+            call = client.get_quota_profile(invalid_id)
+        elif operation == "update":
+            call = client.update_quota_profile(
+                invalid_id, ProfileDefinition.model_validate(DEFINITION)
+            )
+        elif operation == "delete":
+            call = client.delete_quota_profile(invalid_id)
+        elif operation == "duplicate":
+            call = client.duplicate_quota_profile(invalid_id)
+        elif operation == "confirm":
+            call = client.confirm_quota_profile(invalid_id)
+        else:
+            call = client.get_quota_profile_audit(invalid_id)
+        with (
+            patch.object(client, "_request") as request,
+            pytest.raises(ValueError, match="UUID"),
+        ):
+            await call
+        request.assert_not_called()
+
+
+@pytest.mark.parametrize("level", ["profile", "quota", "selector", "window"])
+def test_profile_request_rejects_unknown_fields(level: str) -> None:
+    payload = deepcopy(DEFINITION)
+    quota = payload["quotas"][0]
+    quota["window"] = {"kind": "rolling", "duration_seconds": 3600}
+    targets = {
+        "profile": payload,
+        "quota": quota,
+        "selector": quota["selectors"][0],
+        "window": quota["window"],
+    }
+    targets[level]["future"] = True
+    with pytest.raises(ValidationError):
+        ProfileDefinition.model_validate(payload)
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("cluster_name", "dev"),
+        ("service", "compute"),
+        ("tier", "default"),
+        ("metric", "cpu"),
+        ("internal_metric", "millicpu"),
+    ],
+)
+def test_selector_exact_and_template_fields_are_exclusive(
+    field: str, value: str
+) -> None:
+    assert SKUSelector.model_validate({field: value}).model_dump(exclude_none=True) == {
+        field: value
+    }
+    with pytest.raises(ValidationError, match="cannot contain template fields"):
+        SKUSelector.model_validate({field: value, "sku_id": str(PROFILE_ID)})
+
+
+def test_selector_requires_exact_id_or_template() -> None:
+    assert SKUSelector(sku_id=PROFILE_ID).sku_id == PROFILE_ID
+    with pytest.raises(ValidationError, match="at least one field"):
+        SKUSelector()
