@@ -952,7 +952,7 @@ class AdminClientBase:
             "POST",
             f"clusters/{cluster_name}/skus",
             raise_for_status=False,
-            json=definition.model_dump(mode="json"),
+            json=TypeAdapter(SKUDefinition).dump_python(definition, mode="json"),
         ) as resp:
             await _raise_for_status(resp)
             return ClusterSKU.model_validate(await resp.json())
@@ -964,7 +964,7 @@ class AdminClientBase:
             "PUT",
             f"clusters/{cluster_name}/skus/{sku_id}",
             raise_for_status=False,
-            json=definition.model_dump(mode="json"),
+            json=TypeAdapter(SKUDefinition).dump_python(definition, mode="json"),
         ) as resp:
             await _raise_for_status(resp)
             return ClusterSKU.model_validate(await resp.json())
@@ -998,7 +998,9 @@ class AdminClientBase:
             "POST",
             "quota_profiles",
             raise_for_status=False,
-            json=definition.model_dump(mode="json", exclude_none=True),
+            json=TypeAdapter(ProfileDefinition).dump_python(
+                definition, mode="json", exclude_none=True
+            ),
         ) as resp:
             await _raise_for_status(resp)
             return QuotaProfileView.model_validate(await resp.json())
@@ -1010,7 +1012,9 @@ class AdminClientBase:
             "PUT",
             f"quota_profiles/{profile_id}",
             raise_for_status=False,
-            json=definition.model_dump(mode="json", exclude_none=True),
+            json=TypeAdapter(ProfileDefinition).dump_python(
+                definition, mode="json", exclude_none=True
+            ),
         ) as resp:
             await _raise_for_status(resp)
             return QuotaProfileView.model_validate(await resp.json())

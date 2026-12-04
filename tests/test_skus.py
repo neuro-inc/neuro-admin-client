@@ -22,7 +22,10 @@ DEFINITION: dict[str, Any] = {
 SKU = {**DEFINITION, "id": str(SKU_ID), "cluster_name": "dev"}
 
 
-async def test_sku_http_contract(aiohttp_server: AiohttpServer) -> None:
+@pytest.mark.parametrize("use_response", [False, True])
+async def test_sku_http_contract(
+    aiohttp_server: AiohttpServer, use_response: bool
+) -> None:
     requests: list[tuple[str, str, object]] = []
 
     async def handler(request: web.Request) -> web.Response:
@@ -44,9 +47,14 @@ async def test_sku_http_contract(aiohttp_server: AiohttpServer) -> None:
         base_url=server.make_url("/apis/admin/v1"), service_token="test-token"
     ) as client:
         assert await client.list_cluster_skus("dev") == [expected]
-        assert await client.get_cluster_sku("dev", SKU_ID) == expected
-        assert await client.create_cluster_sku("dev", definition) == expected
-        assert await client.update_cluster_sku("dev", SKU_ID, definition) == expected
+        sku = await client.get_cluster_sku("dev", SKU_ID)
+        assert sku == expected
+        request_definition = sku if use_response else definition
+        assert await client.create_cluster_sku("dev", request_definition) == expected
+        assert (
+            await client.update_cluster_sku("dev", SKU_ID, request_definition)
+            == expected
+        )
         await client.delete_cluster_sku("dev", SKU_ID)
     path = "/apis/admin/v1/clusters/dev/skus"
     assert requests == [

@@ -45,7 +45,10 @@ PROFILE: dict[str, Any] = {
 }
 
 
-async def test_profile_http_contract(aiohttp_server: AiohttpServer) -> None:
+@pytest.mark.parametrize("use_response", [False, True])
+async def test_profile_http_contract(
+    aiohttp_server: AiohttpServer, use_response: bool
+) -> None:
     requests: list[tuple[str, str, object]] = []
     snapshot = {key: value for key, value in PROFILE.items() if key != "preview"}
     audit = {
@@ -82,11 +85,13 @@ async def test_profile_http_contract(aiohttp_server: AiohttpServer) -> None:
         profiles = await client.list_quota_profiles()
         assert profiles[0].quotas[0].limit == Decimal("4.0000000000000000001")
         assert profiles[0].preview[0].empty_selector_indexes == (0,)
-        assert (await client.get_quota_profile(PROFILE_ID)).id == PROFILE_ID
+        profile = await client.get_quota_profile(PROFILE_ID)
+        assert profile.id == PROFILE_ID
+        request_definition = profile if use_response else definition
         assert (
-            await client.create_quota_profile(definition)
+            await client.create_quota_profile(request_definition)
         ).as_definition() == definition
-        await client.update_quota_profile(PROFILE_ID, definition)
+        await client.update_quota_profile(PROFILE_ID, request_definition)
         await client.duplicate_quota_profile(PROFILE_ID)
         await client.duplicate_quota_profile(PROFILE_ID, name="copy")
         await client.confirm_quota_profile(PROFILE_ID)
