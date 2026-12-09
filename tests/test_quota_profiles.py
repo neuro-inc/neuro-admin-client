@@ -293,3 +293,80 @@ def test_selector_requires_exact_id_or_template() -> None:
     assert SKUSelector(sku_id=PROFILE_ID).sku_id == PROFILE_ID
     with pytest.raises(ValidationError, match="at least one field"):
         SKUSelector()
+
+
+@pytest.mark.parametrize(
+    "field",
+    [
+        "sku_id",
+        "cluster_name",
+        "service",
+        "tier",
+        "metric",
+        "internal_metric",
+    ],
+)
+@pytest.mark.parametrize("value", [None, "", " ", 1, False, [], {}, "x" * 257])
+def test_selector_rejects_invalid_supplied_fields(field: str, value: object) -> None:
+    selector = {"service": "compute", "metric": "cpu", field: value}
+    payload = {
+        **DEFINITION,
+        "quotas": [{**DEFINITION["quotas"][0], "selectors": [selector]}],
+    }
+    with pytest.raises(ValidationError):
+        ProfileDefinition.model_validate(payload)
+
+
+@pytest.mark.parametrize(
+    ("cluster", "selector", "valid"),
+    [
+        (None, {"metric": "cpu"}, True),
+        ("dev", {"metric": "cpu"}, True),
+        ("dev", {"metric": "cpu", "tier": "default"}, True),
+        ("dev", {"metric": "cpu", "cluster_name": "dev"}, True),
+        ("dev", {"sku_id": "00000000-0000-0000-0000-000000000001"}, True),
+        (None, {"sku_id": "00000000-0000-0000-0000-000000000001"}, False),
+        (None, {"metric": "cpu", "cluster_name": "dev"}, False),
+        ("dev", {"metric": "cpu", "cluster_name": "other"}, False),
+        (
+            "dev",
+            {"sku_id": "00000000-0000-0000-0000-000000000001", "metric": "cpu"},
+            False,
+        ),
+        ("dev", {"metric": "cpu", "unknown": "value"}, False),
+        ("dev", {"service": "unknown"}, False),
+        ("dev", {}, False),
+    ],
+)
+def test_selector_scope_and_round_trip(
+    cluster: str | None,
+    selector: dict[str, str],
+    valid: bool,
+) -> None:
+    payload = {
+        **DEFINITION,
+        "quotas": [{**DEFINITION["quotas"][0], "selectors": [selector]}],
+    }
+    payload["cluster_name"] = cluster
+    if not valid:
+        with pytest.raises(ValidationError):
+            ProfileDefinition.model_validate(payload)
+        return
+    profile = ProfileDefinition.model_validate(payload)
+    serialized = profile.model_dump(mode="json", exclude_none=True)
+    assert serialized["quotas"][0]["selectors"] == [selector]
+    assert ProfileDefinition.model_validate(serialized) == profile
+
+
+def test_selector_preserves_python_uuid() -> None:
+    selector = SKUSelector(sku_id=PROFILE_ID)
+    assert selector.sku_id == PROFILE_ID
+    assert selector.model_dump(mode="json") == {"sku_id": str(PROFILE_ID)}
+    assert SKUSelector.model_validate_json(selector.model_dump_json()) == selector
+
+
+def test_quota_names_must_be_unique() -> None:
+    with pytest.raises(ValidationError, match="Quota names must be unique"):
+        ProfileDefinition.model_validate(
+            {**DEFINITION, "quotas": DEFINITION["quotas"] * 2}
+        )
