@@ -12,6 +12,7 @@ from pydantic import (
     Field,
     StringConstraints,
     TypeAdapter,
+    ValidationInfo,
     field_serializer,
     field_validator,
     model_validator,
@@ -25,6 +26,7 @@ QuotaName = Annotated[
     str, StringConstraints(strict=True, min_length=1, max_length=256, pattern=r"\S")
 ]
 QuotaLimit = Annotated[Decimal, Field(ge=0, allow_inf_nan=False)]
+_name_text: TypeAdapter[str] = TypeAdapter(QuotaName)
 _anchor_text: TypeAdapter[str] = TypeAdapter(
     Annotated[str, StringConstraints(strict=True, pattern=r"^\d{4}-\d{2}-\d{2}[Tt ]")]
 )
@@ -49,6 +51,22 @@ class SKUSelector(QuotaModel):
     internal_metric: QuotaName | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
+
+    @field_validator(
+        "sku_id",
+        "cluster_name",
+        "service",
+        "tier",
+        "metric",
+        "internal_metric",
+        mode="before",
+    )
+    @classmethod
+    def require_selector_text(cls, value: object, info: ValidationInfo) -> str | UUID:
+        # Python callers can supply a UUID; JSON fields must contain nonempty text.
+        if info.field_name == "sku_id" and isinstance(value, UUID):
+            return value
+        return _name_text.validate_python(value)
 
     @model_validator(mode="after")
     def validate_selection(self) -> Self:
@@ -131,6 +149,24 @@ class ProfileDefinition(QuotaModel):
     name: QuotaName
     cluster_name: QuotaName | None = None
     quotas: Annotated[tuple[ProfileQuota, ...], Field(min_length=1, max_length=100)]
+
+    @model_validator(mode="after")
+    def validate_quotas(self) -> Self:
+        if len({quota.name for quota in self.quotas}) != len(self.quotas):
+            msg = "Quota names must be unique within a profile."
+            raise ValueError(msg)
+        for quota in self.quotas:
+            for selector in quota.selectors:
+                if selector.sku_id is not None and self.cluster_name is None:
+                    msg = "Exact SKU selectors require a cluster profile."
+                    raise ValueError(msg)
+                if (
+                    selector.cluster_name is not None
+                    and selector.cluster_name != self.cluster_name
+                ):
+                    msg = "The selector cluster must match the profile cluster."
+                    raise ValueError(msg)
+        return self
 
 
 class QuotaProfile(ProfileDefinition):
