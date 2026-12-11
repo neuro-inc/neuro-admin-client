@@ -1,6 +1,6 @@
 """Typed requests and responses for quota profile management."""
 
-from datetime import datetime
+from datetime import datetime, timedelta
 from decimal import Decimal
 from typing import Annotated, Literal
 from uuid import UUID
@@ -19,7 +19,7 @@ from pydantic import (
 )
 from typing_extensions import Self
 
-from .skus import SKUService, SKUUnit
+from .skus import ClusterSKU, SKUService, SKUUnit
 
 
 QuotaName = Annotated[
@@ -87,6 +87,21 @@ class SKUSelector(QuotaModel):
             msg = "An exact SKU selector cannot contain template fields."
             raise ValueError(msg)
         return self
+
+    def matches(self, sku: ClusterSKU) -> bool:
+        """Match exact selector values, as the Admin quota preview does."""
+        fields = {
+            "sku_id": str(sku.id),
+            "cluster_name": sku.cluster_name,
+            "service": sku.service,
+            "tier": sku.tier,
+            "metric": sku.metric.name,
+            "internal_metric": sku.internal_metric.name,
+        }
+        for key, value in self.model_dump(mode="json").items():
+            if fields[key] != value:
+                return False
+        return True
 
 
 class QuotaWindow(QuotaModel):
@@ -206,13 +221,109 @@ class QuotaProfileAudit(QuotaModel):
         return value.isoformat()
 
 
+PolicyRevision = Annotated[int, Field(strict=True, ge=0)]
+
+
+class QuotaAssignmentChange(QuotaModel):
+    profile_id: UUID
+    starts_at: AwareDatetime | None = None
+    ends_at: AwareDatetime | None = None
+
+    @field_validator("starts_at", "ends_at", mode="before")
+    @classmethod
+    def require_datetime(cls, value: object) -> object:
+        if value is None or isinstance(value, datetime):
+            return value
+        return _anchor_text.validate_python(value)
+
+    @field_validator("starts_at", "ends_at")
+    @classmethod
+    def require_utc(cls, value: datetime | None) -> datetime | None:
+        if value is not None and value.utcoffset() != timedelta(0):
+            msg = "Assignment times must use UTC."
+            raise ValueError(msg)
+        return value
+
+    @field_serializer("starts_at", "ends_at", when_used="json")
+    def serialize_timestamp(self, value: datetime | None) -> str | None:
+        return value.isoformat() if value is not None else None
+
+
+class QuotaAssignment(QuotaAssignmentChange):
+    starts_at: AwareDatetime
+
+
+class QuotaSchedule(QuotaModel):
+    cluster_name: str
+    org_name: str
+    revision: PolicyRevision = 0
+    assignments: tuple[QuotaAssignment, ...] = ()
+
+
+class QuotaScheduleView(QuotaSchedule):
+    effective_profile: QuotaProfileView | None = None
+    next_transition: AwareDatetime | None = None
+
+
+class ClusterQuotaDefault(QuotaModel):
+    cluster_name: str
+    revision: PolicyRevision = 0
+    profile_id: UUID | None = None
+
+
+class QuotaPolicyAudit(QuotaModel):
+    id: int
+    cluster_name: str
+    org_name: str | None
+    actor: str
+    action: str
+    recorded_at: AwareDatetime
+    before: QuotaSchedule | ClusterQuotaDefault | None
+    after: QuotaSchedule | ClusterQuotaDefault | None
+
+
+class ReplaceQuotaScheduleRequest(QuotaModel):
+    expected_revision: PolicyRevision
+    assignments: Annotated[
+        tuple[QuotaAssignmentChange, ...], Field(min_length=1, max_length=100)
+    ]
+
+
+class SetClusterQuotaDefaultRequest(QuotaModel):
+    expected_revision: PolicyRevision
+    profile_id: UUID | None
+
+
+class BackfillQuotaSchedulesRequest(QuotaModel):
+    expected_revision: PolicyRevision
+
+
+class QuotaBackfillResult(QuotaModel):
+    assigned: Annotated[int, Field(strict=True, ge=0)]
+
+
+class QuotaAuditQuery(QuotaModel):
+    after_id: Annotated[int, Field(strict=True, ge=0, le=2**63 - 1)] = 0
+    limit: Annotated[int, Field(strict=True, ge=1, le=100)] = 100
+
+
 __all__ = [
+    "BackfillQuotaSchedulesRequest",
+    "ClusterQuotaDefault",
     "ProfileDefinition",
     "ProfileQuota",
+    "QuotaAssignment",
+    "QuotaAssignmentChange",
+    "QuotaBackfillResult",
+    "QuotaPolicyAudit",
     "QuotaPreview",
     "QuotaProfile",
     "QuotaProfileAudit",
     "QuotaProfileView",
+    "QuotaSchedule",
+    "QuotaScheduleView",
     "QuotaWindow",
+    "ReplaceQuotaScheduleRequest",
     "SKUSelector",
+    "SetClusterQuotaDefaultRequest",
 ]

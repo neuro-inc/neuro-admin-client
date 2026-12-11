@@ -44,17 +44,26 @@ from neuro_admin_client.entities import (
 )
 
 from .models import (
+    BackfillQuotaSchedulesRequest,
+    ClusterQuotaDefault,
     ClusterSKU,
     ProfileDefinition,
     ProfileQuota,
+    QuotaAssignment,
+    QuotaBackfillResult,
+    QuotaPolicyAudit,
     QuotaPreview,
     QuotaProfile,
     QuotaProfileAudit,
     QuotaProfileView,
+    QuotaScheduleView,
+    ReplaceQuotaScheduleRequest,
+    SetClusterQuotaDefaultRequest,
     SKUDefinition,
     SKUMetric,
     SKUSelector,
 )
+from .models.quota_profiles import QuotaAuditQuery
 
 
 _EMPTY_QUOTA = Quota()
@@ -63,6 +72,7 @@ _CLUSTER_SKUS_ADAPTER = TypeAdapter(list[ClusterSKU])
 _SKU_DEFINITION_ADAPTER = TypeAdapter(SKUDefinition)
 _QUOTA_PROFILES_ADAPTER = TypeAdapter(list[QuotaProfileView])
 _PROFILE_DEFINITION_ADAPTER = TypeAdapter(ProfileDefinition)
+_QUOTA_POLICY_AUDIT_ADAPTER = TypeAdapter(list[QuotaPolicyAudit])
 _QUOTA_PROFILE_AUDIT_ADAPTER = TypeAdapter(list[QuotaProfileAudit])
 
 
@@ -88,6 +98,41 @@ GetUserRet = (
 
 
 class AdminClientABC(abc.ABC):
+    @abstractmethod
+    async def get_cluster_quota_default(
+        self, cluster_name: str
+    ) -> ClusterQuotaDefault: ...
+
+    @abstractmethod
+    async def set_cluster_quota_default(
+        self, cluster_name: str, request: SetClusterQuotaDefaultRequest
+    ) -> ClusterQuotaDefault: ...
+
+    @abstractmethod
+    async def backfill_cluster_quota_default(
+        self, cluster_name: str, request: BackfillQuotaSchedulesRequest
+    ) -> QuotaBackfillResult: ...
+
+    @abstractmethod
+    async def get_org_quota_schedule(
+        self, cluster_name: str, org_name: str
+    ) -> QuotaScheduleView: ...
+
+    @abstractmethod
+    async def replace_org_quota_schedule(
+        self, cluster_name: str, org_name: str, request: ReplaceQuotaScheduleRequest
+    ) -> QuotaScheduleView: ...
+
+    @abstractmethod
+    async def get_cluster_quota_default_audit(
+        self, cluster_name: str, *, after_id: int = 0, limit: int = 100
+    ) -> list[QuotaPolicyAudit]: ...
+
+    @abstractmethod
+    async def get_org_quota_schedule_audit(
+        self, cluster_name: str, org_name: str, *, after_id: int = 0, limit: int = 100
+    ) -> list[QuotaPolicyAudit]: ...
+
     @abstractmethod
     async def list_cluster_skus(self, cluster_name: str) -> list[ClusterSKU]: ...
 
@@ -937,6 +982,97 @@ class InvalidPermissionResponse(ValueError):
 
 
 class AdminClientBase:
+    async def get_cluster_quota_default(self, cluster_name: str) -> ClusterQuotaDefault:
+        async with self._request_with_error_details(
+            "GET",
+            self._quota_default_path(cluster_name),
+        ) as resp:
+            return ClusterQuotaDefault.model_validate(await resp.json(), extra="ignore")
+
+    async def set_cluster_quota_default(
+        self, cluster_name: str, request: SetClusterQuotaDefaultRequest
+    ) -> ClusterQuotaDefault:
+        async with self._request_with_error_details(
+            "PUT",
+            self._quota_default_path(cluster_name),
+            json=request.model_dump(mode="json"),
+        ) as resp:
+            return ClusterQuotaDefault.model_validate(await resp.json(), extra="ignore")
+
+    async def backfill_cluster_quota_default(
+        self, cluster_name: str, request: BackfillQuotaSchedulesRequest
+    ) -> QuotaBackfillResult:
+        async with self._request_with_error_details(
+            "POST",
+            self._quota_default_path(cluster_name) + "/backfill",
+            json=request.model_dump(mode="json"),
+        ) as resp:
+            return QuotaBackfillResult.model_validate(await resp.json(), extra="ignore")
+
+    async def get_org_quota_schedule(
+        self, cluster_name: str, org_name: str
+    ) -> QuotaScheduleView:
+        async with self._request_with_error_details(
+            "GET",
+            self._quota_schedule_path(cluster_name, org_name),
+        ) as resp:
+            return QuotaScheduleView.model_validate(await resp.json(), extra="ignore")
+
+    async def replace_org_quota_schedule(
+        self, cluster_name: str, org_name: str, request: ReplaceQuotaScheduleRequest
+    ) -> QuotaScheduleView:
+        async with self._request_with_error_details(
+            "PUT",
+            self._quota_schedule_path(cluster_name, org_name),
+            json=request.model_dump(mode="json"),
+        ) as resp:
+            return QuotaScheduleView.model_validate(await resp.json(), extra="ignore")
+
+    async def get_cluster_quota_default_audit(
+        self, cluster_name: str, *, after_id: int = 0, limit: int = 100
+    ) -> list[QuotaPolicyAudit]:
+        """Return one audit page. Pass the last ID as after_id for the next page."""
+        query = QuotaAuditQuery(after_id=after_id, limit=limit)
+        async with self._request_with_error_details(
+            "GET",
+            self._quota_default_path(cluster_name) + "/audit",
+            params={"after_id": query.after_id, "limit": query.limit},
+        ) as resp:
+            return _QUOTA_POLICY_AUDIT_ADAPTER.validate_python(
+                await resp.json(), extra="ignore"
+            )
+
+    async def get_org_quota_schedule_audit(
+        self, cluster_name: str, org_name: str, *, after_id: int = 0, limit: int = 100
+    ) -> list[QuotaPolicyAudit]:
+        """Return one audit page. Pass the last ID as after_id for the next page."""
+        query = QuotaAuditQuery(after_id=after_id, limit=limit)
+        async with self._request_with_error_details(
+            "GET",
+            self._quota_schedule_path(cluster_name, org_name) + "/audit",
+            params={"after_id": query.after_id, "limit": query.limit},
+        ) as resp:
+            return _QUOTA_POLICY_AUDIT_ADAPTER.validate_python(
+                await resp.json(), extra="ignore"
+            )
+
+    @staticmethod
+    def _quota_default_path(cluster_name: str) -> str:
+        AdminClientBase._validate_path_segment(cluster_name)
+        return f"clusters/{cluster_name}/quota_profile_default"
+
+    @staticmethod
+    def _quota_schedule_path(cluster_name: str, org_name: str) -> str:
+        AdminClientBase._validate_path_segment(cluster_name)
+        AdminClientBase._validate_path_segment(org_name)
+        return f"clusters/{cluster_name}/orgs/{org_name}/quota_profiles"
+
+    @staticmethod
+    def _validate_path_segment(name: str) -> None:
+        if name in {".", ".."} or not re.fullmatch(r"[A-Za-z0-9._~-]+", name):
+            msg = "Name must be a single URL-safe path segment."
+            raise ValueError(msg)
+
     @staticmethod
     def _cluster_skus_path(cluster_name: str) -> str:
         if cluster_name in {".", ".."} or not re.fullmatch(
@@ -1063,9 +1199,10 @@ class AdminClientBase:
         path: str,
         *,
         json: dict[str, Any] | None = None,
+        params: Query | None = None,
     ) -> AsyncIterator[aiohttp.ClientResponse]:
         async with self._request(
-            method, path, json=json, raise_for_status=False
+            method, path, json=json, params=params, raise_for_status=False
         ) as resp:
             await _raise_for_status(resp)
             yield resp
@@ -2965,6 +3102,101 @@ class AdminClientDummy(AdminClientABC):
         self, profile_id: UUID
     ) -> list[QuotaProfileAudit]:
         return [self.DUMMY_QUOTA_PROFILE_AUDIT]
+
+    async def get_cluster_quota_default(self, cluster_name: str) -> ClusterQuotaDefault:
+        return ClusterQuotaDefault(
+            cluster_name=cluster_name,
+            revision=1,
+            profile_id=self.DUMMY_QUOTA_PROFILE.id,
+        )
+
+    async def set_cluster_quota_default(
+        self, cluster_name: str, request: SetClusterQuotaDefaultRequest
+    ) -> ClusterQuotaDefault:
+        return ClusterQuotaDefault(
+            cluster_name=cluster_name,
+            revision=request.expected_revision + 1,
+            profile_id=request.profile_id,
+        )
+
+    async def backfill_cluster_quota_default(
+        self, cluster_name: str, request: BackfillQuotaSchedulesRequest
+    ) -> QuotaBackfillResult:
+        return QuotaBackfillResult(assigned=1)
+
+    async def get_org_quota_schedule(
+        self, cluster_name: str, org_name: str
+    ) -> QuotaScheduleView:
+        return QuotaScheduleView(
+            cluster_name=cluster_name,
+            org_name=org_name,
+            revision=1,
+            assignments=(
+                QuotaAssignment(
+                    profile_id=self.DUMMY_QUOTA_PROFILE.id,
+                    starts_at=self.DUMMY_QUOTA_PROFILE.created_at,
+                ),
+            ),
+            effective_profile=self.DUMMY_QUOTA_PROFILE,
+        )
+
+    async def replace_org_quota_schedule(
+        self, cluster_name: str, org_name: str, request: ReplaceQuotaScheduleRequest
+    ) -> QuotaScheduleView:
+        assignments = tuple(
+            QuotaAssignment(
+                profile_id=item.profile_id,
+                starts_at=item.starts_at or self.DUMMY_QUOTA_PROFILE.created_at,
+                ends_at=item.ends_at,
+            )
+            for item in request.assignments
+        )
+        return QuotaScheduleView(
+            cluster_name=cluster_name,
+            org_name=org_name,
+            revision=request.expected_revision + 1,
+            assignments=assignments,
+        )
+
+    async def get_cluster_quota_default_audit(
+        self, cluster_name: str, *, after_id: int = 0, limit: int = 100
+    ) -> list[QuotaPolicyAudit]:
+        QuotaAuditQuery(after_id=after_id, limit=limit)
+        if after_id >= 1:
+            return []
+        snapshot = await self.get_cluster_quota_default(cluster_name)
+        return [
+            QuotaPolicyAudit(
+                id=1,
+                cluster_name=cluster_name,
+                org_name=None,
+                actor="user",
+                action="set_default",
+                recorded_at=self.DUMMY_QUOTA_PROFILE.created_at,
+                before=None,
+                after=snapshot,
+            )
+        ]
+
+    async def get_org_quota_schedule_audit(
+        self, cluster_name: str, org_name: str, *, after_id: int = 0, limit: int = 100
+    ) -> list[QuotaPolicyAudit]:
+        QuotaAuditQuery(after_id=after_id, limit=limit)
+        if after_id >= 1:
+            return []
+        snapshot = await self.get_org_quota_schedule(cluster_name, org_name)
+        return [
+            QuotaPolicyAudit(
+                id=1,
+                cluster_name=cluster_name,
+                org_name=org_name,
+                actor="user",
+                action="replace",
+                recorded_at=self.DUMMY_QUOTA_PROFILE.created_at,
+                before=None,
+                after=snapshot,
+            )
+        ]
 
     # Like the other dummy entities, these fixtures are stateless.
     # Lifecycle, authorization, and SKU validation belong in API-backed tests.
