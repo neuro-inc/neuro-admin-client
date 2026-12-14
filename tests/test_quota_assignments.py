@@ -14,6 +14,7 @@ from neuro_admin_client import (
     BackfillQuotaSchedulesRequest,
     ClusterQuotaDefault,
     QuotaAssignmentChange,
+    QuotaPolicyAudit,
     QuotaSchedule,
     ReplaceQuotaScheduleRequest,
     SetClusterQuotaDefaultRequest,
@@ -262,3 +263,71 @@ async def test_dummy_fixtures() -> None:
             await client.get_org_quota_schedule_audit("default", "org", after_id=1)
             == []
         )
+
+
+@pytest.mark.parametrize("side", ["before", "after"])
+@pytest.mark.parametrize("org_name", [None, "org"])
+def test_audit_scope_selects_state_type(side: str, org_name: str | None) -> None:
+    # Both shapes are present, so union field-count scoring cannot select the type.
+    state = {**SCHEDULE, **DEFAULT, "future": "ignored"}
+    event = QuotaPolicyAudit.model_validate(
+        {
+            "id": 1,
+            "cluster_name": "dev",
+            "org_name": org_name,
+            "actor": "user",
+            "action": "replace" if org_name else "set_default",
+            "recorded_at": START,
+            "before": state if side == "before" else None,
+            "after": state if side == "after" else None,
+        },
+        extra="ignore",
+    )
+    result = event.before if side == "before" else event.after
+    if org_name is None:
+        assert isinstance(result, ClusterQuotaDefault)
+        assert result.profile_id == PROFILE_ID
+    else:
+        assert isinstance(result, QuotaSchedule)
+        assert result.assignments[0].profile_id == PROFILE_ID
+    assert "future" not in event.model_dump_json()
+
+
+@pytest.mark.parametrize("side", ["before", "after"])
+def test_invalid_schedule_audit_cannot_fall_back_to_default(side: str) -> None:
+    state = {**SCHEDULE, "assignments": [{"profile_id": "invalid", "starts_at": START}]}
+    with pytest.raises(ValidationError, match="profile_id"):
+        QuotaPolicyAudit.model_validate(
+            {
+                "id": 1,
+                "cluster_name": "dev",
+                "org_name": "org",
+                "actor": "user",
+                "action": "replace",
+                "recorded_at": START,
+                "before": state if side == "before" else None,
+                "after": state if side == "after" else None,
+            },
+            extra="ignore",
+        )
+
+
+def test_empty_audit_schedule_keeps_its_type() -> None:
+    schedule = QuotaSchedule(cluster_name="dev", org_name="org")
+    event = QuotaPolicyAudit(
+        id=1,
+        cluster_name="dev",
+        org_name="org",
+        actor="user",
+        action="onboard",
+        recorded_at=datetime(2026, 12, 10, tzinfo=timezone.utc),
+        before=schedule,
+        after=None,
+    )
+    parsed = QuotaPolicyAudit.model_validate_json(
+        event.model_dump_json(), extra="ignore"
+    )
+    assert isinstance(parsed.before, QuotaSchedule)
+    assert parsed.before.revision == 0
+    assert parsed.before.assignments == ()
+    assert parsed.after is None

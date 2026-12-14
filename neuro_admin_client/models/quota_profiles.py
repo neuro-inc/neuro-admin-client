@@ -281,6 +281,18 @@ class QuotaPolicyAudit(QuotaModel):
     before: QuotaSchedule | ClusterQuotaDefault | None
     after: QuotaSchedule | ClusterQuotaDefault | None
 
+    @field_validator("before", "after", mode="before")
+    @classmethod
+    def parse_state(
+        cls, value: object, info: ValidationInfo
+    ) -> QuotaSchedule | ClusterQuotaDefault | None:
+        if value is None:
+            return None
+        # Audit scope selects the response type; unknown response fields are ignored.
+        if info.data.get("org_name") is None:
+            return ClusterQuotaDefault.model_validate(value, extra="ignore")
+        return QuotaSchedule.model_validate(value, extra="ignore")
+
 
 class ReplaceQuotaScheduleRequest(QuotaModel):
     expected_revision: PolicyRevision

@@ -1068,18 +1068,14 @@ class AdminClientBase:
         return f"clusters/{cluster_name}/orgs/{org_name}/quota_profiles"
 
     @staticmethod
-    def _validate_path_segment(name: str) -> None:
+    def _validate_path_segment(name: str, *, field_name: str = "Name") -> None:
         if name in {".", ".."} or not re.fullmatch(r"[A-Za-z0-9._~-]+", name):
-            msg = "Name must be a single URL-safe path segment."
+            msg = f"{field_name} must be a single URL-safe path segment."
             raise ValueError(msg)
 
     @staticmethod
     def _cluster_skus_path(cluster_name: str) -> str:
-        if cluster_name in {".", ".."} or not re.fullmatch(
-            r"[A-Za-z0-9._~-]+", cluster_name
-        ):
-            msg = "Cluster name must be a single URL-safe path segment."
-            raise ValueError(msg)
+        AdminClientBase._validate_path_segment(cluster_name, field_name="Cluster name")
         return f"clusters/{cluster_name}/skus"
 
     async def list_cluster_skus(self, cluster_name: str) -> list[ClusterSKU]:
@@ -3161,6 +3157,7 @@ class AdminClientDummy(AdminClientABC):
     async def get_cluster_quota_default_audit(
         self, cluster_name: str, *, after_id: int = 0, limit: int = 100
     ) -> list[QuotaPolicyAudit]:
+        # Validate pagination even though the dummy returns at most one entry.
         QuotaAuditQuery(after_id=after_id, limit=limit)
         if after_id >= 1:
             return []
@@ -3181,6 +3178,7 @@ class AdminClientDummy(AdminClientABC):
     async def get_org_quota_schedule_audit(
         self, cluster_name: str, org_name: str, *, after_id: int = 0, limit: int = 100
     ) -> list[QuotaPolicyAudit]:
+        # Validate pagination even though the dummy returns at most one entry.
         QuotaAuditQuery(after_id=after_id, limit=limit)
         if after_id >= 1:
             return []
