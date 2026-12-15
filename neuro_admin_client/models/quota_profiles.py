@@ -265,6 +265,50 @@ class QuotaScheduleView(QuotaSchedule):
     next_transition: AwareDatetime | None = None
 
 
+class QuotaProfileReference(QuotaModel):
+    id: UUID
+    name: str
+
+
+class QuotaAssignmentSummary(QuotaModel):
+    cluster_name: str
+    org_name: str
+    revision: PolicyRevision = 0
+    effective_profile: QuotaProfileReference | None = None
+    next_transition: AwareDatetime | None = None
+
+
+class QuotaAssignmentPair(QuotaModel):
+    cluster_name: QuotaName
+    org_name: QuotaName
+
+
+class QuotaAssignmentPage(QuotaModel):
+    items: tuple[QuotaAssignmentSummary, ...]
+    next_pair: QuotaAssignmentPair | None = None
+    evaluated_at: AwareDatetime
+
+
+class QuotaAssignmentsQuery(QuotaModel):
+    cluster_name: Annotated[tuple[QuotaName, ...], Field(max_length=100)] = ()
+    org_name: Annotated[tuple[QuotaName, ...], Field(max_length=100)] = ()
+    next_cluster_name: QuotaName | None = None
+    next_org_name: QuotaName | None = None
+    page_size: Annotated[int, Field(strict=True, ge=1, le=100)] = 100
+
+    @field_validator("cluster_name", "org_name", "next_cluster_name", "next_org_name")
+    @classmethod
+    def reject_nul(
+        cls, value: tuple[str, ...] | str | None
+    ) -> tuple[str, ...] | str | None:
+        names = value if isinstance(value, tuple) else (value,)
+        for name in names:
+            if name is not None and "\x00" in name:
+                msg = "Names must not contain NUL characters."
+                raise ValueError(msg)
+        return value
+
+
 class ClusterQuotaDefault(QuotaModel):
     cluster_name: str
     revision: PolicyRevision = 0
@@ -326,11 +370,15 @@ __all__ = [
     "ProfileQuota",
     "QuotaAssignment",
     "QuotaAssignmentChange",
+    "QuotaAssignmentPage",
+    "QuotaAssignmentPair",
+    "QuotaAssignmentSummary",
     "QuotaBackfillResult",
     "QuotaPolicyAudit",
     "QuotaPreview",
     "QuotaProfile",
     "QuotaProfileAudit",
+    "QuotaProfileReference",
     "QuotaProfileView",
     "QuotaSchedule",
     "QuotaScheduleView",

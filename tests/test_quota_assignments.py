@@ -14,6 +14,7 @@ from neuro_admin_client import (
     BackfillQuotaSchedulesRequest,
     ClusterQuotaDefault,
     QuotaAssignmentChange,
+    QuotaAssignmentPair,
     QuotaPolicyAudit,
     QuotaSchedule,
     ReplaceQuotaScheduleRequest,
@@ -331,3 +332,144 @@ def test_empty_audit_schedule_keeps_its_type() -> None:
     assert parsed.before.revision == 0
     assert parsed.before.assignments == ()
     assert parsed.after is None
+
+
+@pytest.mark.parametrize("extra_fields", [False, True])
+async def test_bulk_assignment_pages(
+    aiohttp_server: AiohttpServer, extra_fields: bool
+) -> None:
+    calls = 0
+
+    async def handler(request: web.Request) -> web.Response:
+        nonlocal calls
+        calls += 1
+        assert request.headers["Authorization"] == "Bearer test-token"
+        assert request.query.getall("cluster_name") == ["dev", "other"]
+        assert request.query.getall("org_name") == ["org", "org&?=value"]
+        assert request.query["page_size"] == "1"
+        if calls == 1:
+            assert "next_cluster_name" not in request.query
+            assert "next_org_name" not in request.query
+            org = "org"
+            profile: dict[str, object] | None = {"id": str(PROFILE_ID), "name": "CPU"}
+            next_pair: dict[str, object] | None = {
+                "cluster_name": "dev",
+                "org_name": org,
+            }
+        else:
+            assert request.query["next_cluster_name"] == "dev"
+            assert request.query["next_org_name"] == "org"
+            org, profile, next_pair = "org&?=value", None, None
+        item: dict[str, object] = {
+            "cluster_name": "dev",
+            "org_name": org,
+            "revision": 1 if profile else 0,
+            "effective_profile": profile,
+            "next_transition": START if profile else None,
+        }
+        page: dict[str, object] = {
+            "items": [item],
+            "next_pair": next_pair,
+            "evaluated_at": START,
+        }
+        if extra_fields:
+            page["future"] = item["future"] = True
+            if profile is not None:
+                profile["future"] = True
+            if next_pair is not None:
+                next_pair["future"] = True
+        return web.json_response(page)
+
+    app = web.Application()
+    app.router.add_get("/apis/admin/v1/quota_profile_assignments", handler)
+    server = await aiohttp_server(app)
+    async with AdminClient(
+        base_url=server.make_url("/apis/admin/v1"), service_token="test-token"
+    ) as client:
+        first = await client.list_quota_assignments(
+            cluster_names=("dev", "other"),
+            org_names=("org", "org&?=value"),
+            page_size=1,
+        )
+        assert first.items[0].effective_profile is not None
+        assert first.items[0].effective_profile.id == PROFILE_ID
+        assert first.next_pair is not None
+        second = await client.list_quota_assignments(
+            cluster_names=("dev", "other"),
+            org_names=("org", "org&?=value"),
+            page_size=1,
+            next_pair=first.next_pair,
+        )
+        assert second.items[0].revision == 0
+        assert second.items[0].effective_profile is None
+        assert second.next_pair is None
+    assert calls == 2
+
+
+@pytest.mark.parametrize("base_url", [None, URL("http://localhost:1/")])
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"next_pair": QuotaAssignmentPair(cluster_name="dev\x00", org_name="org")},
+        {"next_pair": QuotaAssignmentPair(cluster_name="dev", org_name="org\x00")},
+        {"cluster_names": ("dev\x00",)},
+        {"org_names": ("org\x00",)},
+        {"cluster_names": ("",)},
+        {"org_names": (" ",)},
+        {"cluster_names": ("dev",) * 101},
+        {"org_names": ("org",) * 101},
+        {"page_size": 0},
+        {"page_size": 101},
+        {"page_size": True},
+        {"page_size": 1.5},
+    ],
+)
+async def test_bulk_assignment_validation(
+    base_url: URL | None, kwargs: dict[str, Any]
+) -> None:
+    async with AdminClient(base_url=base_url) as client:
+        with pytest.raises(ValidationError):
+            await client.list_quota_assignments(**kwargs)
+
+
+async def test_bulk_assignment_dummy() -> None:
+    async with AdminClient(base_url=None) as client:
+        page = await client.list_quota_assignments(page_size=1)
+        schedule = await client.get_org_quota_schedule("default", "org")
+        assert len(page.items) == 1
+        assert page.items[0].effective_profile is not None
+        assert schedule.effective_profile is not None
+        assert page.items[0].effective_profile.id == schedule.effective_profile.id
+        assert not (await client.list_quota_assignments(org_names=("other",))).items
+        assert not (await client.list_quota_assignments(cluster_names=("other",))).items
+        assert (
+            await client.list_quota_assignments(
+                org_names=("org",), cluster_names=("default",)
+            )
+        ).items == page.items
+        assert page.next_pair is None
+
+
+async def test_bulk_assignment_all_memberships(aiohttp_server: AiohttpServer) -> None:
+    async def handler(request: web.Request) -> web.Response:
+        assert dict(request.query) == {"page_size": "100"}
+        return web.json_response(
+            {"items": [], "next_pair": None, "evaluated_at": START}
+        )
+
+    app = web.Application()
+    app.router.add_get("/quota_profile_assignments", handler)
+    server = await aiohttp_server(app)
+    async with AdminClient(base_url=server.make_url("/")) as client:
+        page = await client.list_quota_assignments()
+        assert not page.items
+        assert page.next_pair is None
+
+
+async def test_bulk_assignment_dummy_cursor() -> None:
+    async with AdminClient(base_url=None) as client:
+        page = await client.list_quota_assignments(
+            next_pair=QuotaAssignmentPair(cluster_name="default", org_name="org")
+        )
+        assert not page.items
+        assert page.next_pair is None

@@ -50,11 +50,15 @@ from .models import (
     ProfileDefinition,
     ProfileQuota,
     QuotaAssignment,
+    QuotaAssignmentPage,
+    QuotaAssignmentPair,
+    QuotaAssignmentSummary,
     QuotaBackfillResult,
     QuotaPolicyAudit,
     QuotaPreview,
     QuotaProfile,
     QuotaProfileAudit,
+    QuotaProfileReference,
     QuotaProfileView,
     QuotaScheduleView,
     ReplaceQuotaScheduleRequest,
@@ -63,7 +67,7 @@ from .models import (
     SKUMetric,
     SKUSelector,
 )
-from .models.quota_profiles import QuotaAuditQuery
+from .models.quota_profiles import QuotaAssignmentsQuery, QuotaAuditQuery
 
 
 _EMPTY_QUOTA = Quota()
@@ -112,6 +116,16 @@ class AdminClientABC(abc.ABC):
     async def backfill_cluster_quota_default(
         self, cluster_name: str, request: BackfillQuotaSchedulesRequest
     ) -> QuotaBackfillResult: ...
+
+    @abstractmethod
+    async def list_quota_assignments(
+        self,
+        *,
+        cluster_names: Sequence[str] = (),
+        org_names: Sequence[str] = (),
+        next_pair: QuotaAssignmentPair | None = None,
+        page_size: int = 100,
+    ) -> QuotaAssignmentPage: ...
 
     @abstractmethod
     async def get_org_quota_schedule(
@@ -1008,6 +1022,35 @@ class AdminClientBase:
             json=request.model_dump(mode="json"),
         ) as resp:
             return QuotaBackfillResult.model_validate(await resp.json(), extra="ignore")
+
+    async def list_quota_assignments(
+        self,
+        *,
+        cluster_names: Sequence[str] = (),
+        org_names: Sequence[str] = (),
+        next_pair: QuotaAssignmentPair | None = None,
+        page_size: int = 100,
+    ) -> QuotaAssignmentPage:
+        """Return one summary page. Reuse next_pair and filters for the next page."""
+        query = QuotaAssignmentsQuery(
+            cluster_name=tuple(cluster_names),
+            org_name=tuple(org_names),
+            next_cluster_name=next_pair.cluster_name if next_pair else None,
+            next_org_name=next_pair.org_name if next_pair else None,
+            page_size=page_size,
+        )
+        params: list[tuple[str, str]] = [("page_size", str(query.page_size))]
+        for name in query.cluster_name:
+            params.append(("cluster_name", name))
+        for name in query.org_name:
+            params.append(("org_name", name))
+        if next_pair is not None:
+            params.append(("next_cluster_name", next_pair.cluster_name))
+            params.append(("next_org_name", next_pair.org_name))
+        async with self._request_with_error_details(
+            "GET", "quota_profile_assignments", params=params
+        ) as resp:
+            return QuotaAssignmentPage.model_validate(await resp.json(), extra="ignore")
 
     async def get_org_quota_schedule(
         self, cluster_name: str, org_name: str
@@ -3119,6 +3162,47 @@ class AdminClientDummy(AdminClientABC):
         self, cluster_name: str, request: BackfillQuotaSchedulesRequest
     ) -> QuotaBackfillResult:
         return QuotaBackfillResult(assigned=1)
+
+    async def list_quota_assignments(
+        self,
+        *,
+        cluster_names: Sequence[str] = (),
+        org_names: Sequence[str] = (),
+        next_pair: QuotaAssignmentPair | None = None,
+        page_size: int = 100,
+    ) -> QuotaAssignmentPage:
+        query = QuotaAssignmentsQuery(
+            cluster_name=tuple(cluster_names),
+            org_name=tuple(org_names),
+            next_cluster_name=next_pair.cluster_name if next_pair else None,
+            next_org_name=next_pair.org_name if next_pair else None,
+            page_size=page_size,
+        )
+        membership = self.DUMMY_ORG_CLUSTER
+        items = []
+        matches_cluster = (
+            not query.cluster_name or membership.cluster_name in query.cluster_name
+        )
+        matches_org = not query.org_name or membership.org_name in query.org_name
+        follows_pair = next_pair is None or (
+            membership.org_name,
+            membership.cluster_name,
+        ) > (next_pair.org_name, next_pair.cluster_name)
+        if matches_cluster and matches_org and follows_pair:
+            items.append(
+                QuotaAssignmentSummary(
+                    cluster_name=membership.cluster_name,
+                    org_name=membership.org_name,
+                    revision=1,
+                    effective_profile=QuotaProfileReference(
+                        id=self.DUMMY_QUOTA_PROFILE.id,
+                        name=self.DUMMY_QUOTA_PROFILE.name,
+                    ),
+                )
+            )
+        return QuotaAssignmentPage(
+            items=tuple(items), evaluated_at=datetime.now(timezone.utc)
+        )
 
     async def get_org_quota_schedule(
         self, cluster_name: str, org_name: str
