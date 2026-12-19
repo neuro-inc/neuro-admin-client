@@ -18,6 +18,7 @@ from pydantic import (
     model_validator,
 )
 from typing_extensions import Self
+from yarl import URL
 
 from .skus import ClusterSKU, SKUService, SKUUnit
 
@@ -26,6 +27,7 @@ QuotaName = Annotated[
     str, StringConstraints(strict=True, min_length=1, max_length=256, pattern=r"\S")
 ]
 QuotaLimit = Annotated[Decimal, Field(ge=0, allow_inf_nan=False)]
+_MAX_ASSIGNMENT_QUERY_BYTES = 7 * 1024
 _name_text: TypeAdapter[str] = TypeAdapter(QuotaName)
 _anchor_text: TypeAdapter[str] = TypeAdapter(
     Annotated[str, StringConstraints(strict=True, pattern=r"^\d{4}-\d{2}-\d{2}[Tt ]")]
@@ -265,6 +267,65 @@ class QuotaScheduleView(QuotaSchedule):
     next_transition: AwareDatetime | None = None
 
 
+class QuotaProfileReference(QuotaModel):
+    id: UUID
+    name: str
+
+
+class QuotaAssignmentSummary(QuotaModel):
+    cluster_name: str
+    org_name: str
+    revision: PolicyRevision = 0
+    effective_profile: QuotaProfileReference | None = None
+    next_transition: AwareDatetime | None = None
+
+
+class QuotaAssignmentPair(QuotaModel):
+    cluster_name: QuotaName
+    org_name: QuotaName
+
+
+class QuotaAssignmentPage(QuotaModel):
+    items: tuple[QuotaAssignmentSummary, ...]
+    next_pair: QuotaAssignmentPair | None = None
+    evaluated_at: AwareDatetime
+
+
+class QuotaAssignmentsQuery(QuotaModel):
+    cluster_name: Annotated[tuple[QuotaName, ...], Field(max_length=100)] = ()
+    org_name: Annotated[tuple[QuotaName, ...], Field(max_length=100)] = ()
+    next_cluster_name: QuotaName | None = None
+    next_org_name: QuotaName | None = None
+    page_size: Annotated[int, Field(strict=True, ge=1, le=100)] = 100
+
+    @field_validator("cluster_name", "org_name", "next_cluster_name", "next_org_name")
+    @classmethod
+    def reject_nul(
+        cls, value: tuple[str, ...] | str | None
+    ) -> tuple[str, ...] | str | None:
+        names = value if isinstance(value, tuple) else (value,)
+        for name in names:
+            if name is not None and "\x00" in name:
+                msg = "Names must not contain NUL characters."
+                raise ValueError(msg)
+        return value
+
+    def to_query_params(self) -> dict[str, str | int | tuple[str, ...]]:
+        params: dict[str, str | int | tuple[str, ...]] = self.model_dump(
+            exclude_none=True
+        )
+        # Measure the same percent encoding used by the HTTP transport.
+        encoded = URL.build(query=params).raw_query_string.encode("ascii")
+        if len(encoded) > _MAX_ASSIGNMENT_QUERY_BYTES:
+            msg = (
+                "Encoded assignment query exceeds "
+                f"{_MAX_ASSIGNMENT_QUERY_BYTES} bytes. "
+                "Request fewer organizations or clusters."
+            )
+            raise ValueError(msg)
+        return params
+
+
 class ClusterQuotaDefault(QuotaModel):
     cluster_name: str
     revision: PolicyRevision = 0
@@ -326,11 +387,15 @@ __all__ = [
     "ProfileQuota",
     "QuotaAssignment",
     "QuotaAssignmentChange",
+    "QuotaAssignmentPage",
+    "QuotaAssignmentPair",
+    "QuotaAssignmentSummary",
     "QuotaBackfillResult",
     "QuotaPolicyAudit",
     "QuotaPreview",
     "QuotaProfile",
     "QuotaProfileAudit",
+    "QuotaProfileReference",
     "QuotaProfileView",
     "QuotaSchedule",
     "QuotaScheduleView",
