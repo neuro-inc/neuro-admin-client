@@ -18,6 +18,7 @@ from pydantic import (
     model_validator,
 )
 from typing_extensions import Self
+from yarl import URL
 
 from .skus import ClusterSKU, SKUService, SKUUnit
 
@@ -26,6 +27,7 @@ QuotaName = Annotated[
     str, StringConstraints(strict=True, min_length=1, max_length=256, pattern=r"\S")
 ]
 QuotaLimit = Annotated[Decimal, Field(ge=0, allow_inf_nan=False)]
+_MAX_ASSIGNMENT_QUERY_BYTES = 7 * 1024
 _name_text: TypeAdapter[str] = TypeAdapter(QuotaName)
 _anchor_text: TypeAdapter[str] = TypeAdapter(
     Annotated[str, StringConstraints(strict=True, pattern=r"^\d{4}-\d{2}-\d{2}[Tt ]")]
@@ -307,6 +309,21 @@ class QuotaAssignmentsQuery(QuotaModel):
                 msg = "Names must not contain NUL characters."
                 raise ValueError(msg)
         return value
+
+    def to_query_params(self) -> dict[str, str | int | tuple[str, ...]]:
+        params: dict[str, str | int | tuple[str, ...]] = self.model_dump(
+            exclude_none=True
+        )
+        # Measure the same percent encoding used by the HTTP transport.
+        encoded = URL.build(query=params).raw_query_string.encode("ascii")
+        if len(encoded) > _MAX_ASSIGNMENT_QUERY_BYTES:
+            msg = (
+                "Encoded assignment query exceeds "
+                f"{_MAX_ASSIGNMENT_QUERY_BYTES} bytes. "
+                "Request fewer organizations or clusters."
+            )
+            raise ValueError(msg)
+        return params
 
 
 class ClusterQuotaDefault(QuotaModel):

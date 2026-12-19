@@ -473,3 +473,59 @@ async def test_bulk_assignment_dummy_cursor() -> None:
         )
         assert not page.items
         assert page.next_pair is None
+
+
+async def test_bulk_assignment_query_byte_boundary(
+    aiohttp_server: AiohttpServer,
+) -> None:
+    names = tuple(str(index).ljust(255, "x") for index in range(27))
+    calls = 0
+
+    async def handler(request: web.Request) -> web.Response:
+        nonlocal calls
+        calls += 1
+        assert len(request.rel_url.raw_query_string.encode("ascii")) == 7168
+        assert request.query.getall("org_name") == list(names)
+        return web.json_response(
+            {"items": [], "next_pair": None, "evaluated_at": START}
+        )
+
+    app = web.Application()
+    app.router.add_get("/quota_profile_assignments", handler)
+    server = await aiohttp_server(app)
+    for base_url in (server.make_url("/"), None):
+        async with AdminClient(base_url=base_url) as client:
+            assert not (await client.list_quota_assignments(org_names=names)).items
+            with pytest.raises(ValueError, match="exceeds 7168 bytes"):
+                await client.list_quota_assignments(
+                    org_names=(*names[:-1], names[-1] + "x")
+                )
+    assert calls == 1
+
+
+@pytest.mark.parametrize("base_url", [None, URL("http://localhost:1/")])
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"org_names": ("&" * 255,) * 10},
+        {"cluster_names": ("\u00e9" * 255,) * 5},
+        {
+            "org_names": ("x" * 255,) * 14,
+            "cluster_names": ("y" * 255,) * 13,
+        },
+        {
+            "org_names": ("x" * 255,) * 27,
+            "next_pair": QuotaAssignmentPair(cluster_name="dev", org_name="org"),
+        },
+    ],
+)
+async def test_bulk_assignment_encoded_query_rejected_before_request(
+    base_url: URL | None, kwargs: dict[str, Any]
+) -> None:
+    async with AdminClient(base_url=base_url) as client:
+        with pytest.raises(ValueError, match="exceeds 7168 bytes") as error:
+            await client.list_quota_assignments(**kwargs)
+        assert str(error.value) == (
+            "Encoded assignment query exceeds 7168 bytes. "
+            "Request fewer organizations or clusters."
+        )

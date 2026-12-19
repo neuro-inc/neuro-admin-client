@@ -1039,14 +1039,7 @@ class AdminClientBase:
             next_org_name=next_pair.org_name if next_pair else None,
             page_size=page_size,
         )
-        params: list[tuple[str, str]] = [("page_size", str(query.page_size))]
-        for name in query.cluster_name:
-            params.append(("cluster_name", name))
-        for name in query.org_name:
-            params.append(("org_name", name))
-        if next_pair is not None:
-            params.append(("next_cluster_name", next_pair.cluster_name))
-            params.append(("next_org_name", next_pair.org_name))
+        params = query.to_query_params()
         async with self._request_with_error_details(
             "GET", "quota_profile_assignments", params=params
         ) as resp:
@@ -3178,6 +3171,7 @@ class AdminClientDummy(AdminClientABC):
             next_org_name=next_pair.org_name if next_pair else None,
             page_size=page_size,
         )
+        query.to_query_params()
         membership = self.DUMMY_ORG_CLUSTER
         items = []
         matches_cluster = (
