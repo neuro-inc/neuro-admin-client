@@ -267,6 +267,10 @@ class QuotaScheduleView(QuotaSchedule):
     next_transition: AwareDatetime | None = None
 
 
+class QuotaRuntimeView(QuotaScheduleView):
+    evaluated_at: AwareDatetime
+
+
 class QuotaProfileReference(QuotaModel):
     id: UUID
     name: str
