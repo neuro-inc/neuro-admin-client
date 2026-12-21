@@ -60,6 +60,7 @@ from .models import (
     QuotaProfileAudit,
     QuotaProfileReference,
     QuotaProfileView,
+    QuotaRuntimeView,
     QuotaScheduleView,
     ReplaceQuotaScheduleRequest,
     SetClusterQuotaDefaultRequest,
@@ -126,6 +127,11 @@ class AdminClientABC(abc.ABC):
         next_pair: QuotaAssignmentPair | None = None,
         page_size: int = 100,
     ) -> QuotaAssignmentPage: ...
+
+    @abstractmethod
+    async def get_org_quota_runtime(
+        self, cluster_name: str, org_name: str
+    ) -> QuotaRuntimeView: ...
 
     @abstractmethod
     async def get_org_quota_schedule(
@@ -1044,6 +1050,15 @@ class AdminClientBase:
             "GET", "quota_profile_assignments", params=params
         ) as resp:
             return QuotaAssignmentPage.model_validate(await resp.json(), extra="ignore")
+
+    async def get_org_quota_runtime(
+        self, cluster_name: str, org_name: str
+    ) -> QuotaRuntimeView:
+        """Read policy with the database evaluation time, using cluster credentials."""
+        async with self._request_with_error_details(
+            "GET", self._quota_schedule_path(cluster_name, org_name) + "/runtime"
+        ) as resp:
+            return QuotaRuntimeView.model_validate(await resp.json(), extra="ignore")
 
     async def get_org_quota_schedule(
         self, cluster_name: str, org_name: str
@@ -3196,6 +3211,14 @@ class AdminClientDummy(AdminClientABC):
             )
         return QuotaAssignmentPage(
             items=tuple(items), evaluated_at=datetime.now(timezone.utc)
+        )
+
+    async def get_org_quota_runtime(
+        self, cluster_name: str, org_name: str
+    ) -> QuotaRuntimeView:
+        schedule = await self.get_org_quota_schedule(cluster_name, org_name)
+        return QuotaRuntimeView(
+            **schedule.model_dump(), evaluated_at=datetime.now(timezone.utc)
         )
 
     async def get_org_quota_schedule(
