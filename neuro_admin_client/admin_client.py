@@ -60,6 +60,8 @@ from .models import (
     QuotaProfileAudit,
     QuotaProfileReference,
     QuotaProfileView,
+    QuotaRuntimePage,
+    QuotaRuntimePolicy,
     QuotaRuntimeView,
     QuotaScheduleView,
     ReplaceQuotaScheduleRequest,
@@ -68,7 +70,11 @@ from .models import (
     SKUMetric,
     SKUSelector,
 )
-from .models.quota_profiles import QuotaAssignmentsQuery, QuotaAuditQuery
+from .models.quota_profiles import (
+    QuotaAssignmentsQuery,
+    QuotaAuditQuery,
+    QuotaRuntimeQuery,
+)
 
 
 _EMPTY_QUOTA = Quota()
@@ -127,6 +133,15 @@ class AdminClientABC(abc.ABC):
         next_pair: QuotaAssignmentPair | None = None,
         page_size: int = 100,
     ) -> QuotaAssignmentPage: ...
+
+    @abstractmethod
+    async def list_cluster_quota_runtime(
+        self,
+        cluster_name: str,
+        *,
+        next_org_name: str | None = None,
+        page_size: int = 100,
+    ) -> QuotaRuntimePage: ...
 
     @abstractmethod
     async def get_org_quota_runtime(
@@ -1051,10 +1066,27 @@ class AdminClientBase:
         ) as resp:
             return QuotaAssignmentPage.model_validate(await resp.json(), extra="ignore")
 
+    async def list_cluster_quota_runtime(
+        self,
+        cluster_name: str,
+        *,
+        next_org_name: str | None = None,
+        page_size: int = 100,
+    ) -> QuotaRuntimePage:
+        """Read one cluster-authorized page, including unassigned memberships."""
+        self._validate_path_segment(cluster_name, field_name="Cluster name")
+        query = QuotaRuntimeQuery(next_org_name=next_org_name, page_size=page_size)
+        async with self._request_with_error_details(
+            "GET",
+            f"clusters/{cluster_name}/quota_profiles/runtime",
+            params=query.model_dump(exclude_none=True),
+        ) as resp:
+            return QuotaRuntimePage.model_validate(await resp.json(), extra="ignore")
+
     async def get_org_quota_runtime(
         self, cluster_name: str, org_name: str
     ) -> QuotaRuntimeView:
-        """Read policy with the database evaluation time, using cluster credentials."""
+        """Read runtime policy as an organization manager/admin or system reader."""
         async with self._request_with_error_details(
             "GET", self._quota_schedule_path(cluster_name, org_name) + "/runtime"
         ) as resp:
@@ -3212,6 +3244,34 @@ class AdminClientDummy(AdminClientABC):
         return QuotaAssignmentPage(
             items=tuple(items), evaluated_at=datetime.now(timezone.utc)
         )
+
+    async def list_cluster_quota_runtime(
+        self,
+        cluster_name: str,
+        *,
+        next_org_name: str | None = None,
+        page_size: int = 100,
+    ) -> QuotaRuntimePage:
+        AdminClientBase._validate_path_segment(cluster_name, field_name="Cluster name")
+        QuotaRuntimeQuery(next_org_name=next_org_name, page_size=page_size)
+        page = await self.list_quota_assignments(
+            cluster_names=(cluster_name,),
+            next_pair=(
+                QuotaAssignmentPair(cluster_name=cluster_name, org_name=next_org_name)
+                if next_org_name is not None
+                else None
+            ),
+            page_size=page_size,
+        )
+        items = []
+        for item in page.items:
+            view = await self.get_org_quota_runtime(cluster_name, item.org_name)
+            items.append(
+                QuotaRuntimePolicy.model_validate(
+                    view.model_dump(exclude={"assignments"})
+                )
+            )
+        return QuotaRuntimePage(cluster_name=cluster_name, items=tuple(items))
 
     async def get_org_quota_runtime(
         self, cluster_name: str, org_name: str

@@ -271,6 +271,21 @@ class QuotaRuntimeView(QuotaScheduleView):
     evaluated_at: AwareDatetime
 
 
+class QuotaRuntimePolicy(QuotaModel):
+    cluster_name: str
+    org_name: str
+    revision: PolicyRevision
+    effective_profile: QuotaProfileView | None
+    next_transition: AwareDatetime | None
+    evaluated_at: AwareDatetime
+
+
+class QuotaRuntimePage(QuotaModel):
+    cluster_name: str
+    items: tuple[QuotaRuntimePolicy, ...]
+    next_org_name: QuotaName | None = None
+
+
 class QuotaProfileReference(QuotaModel):
     id: UUID
     name: str
@@ -293,6 +308,19 @@ class QuotaAssignmentPage(QuotaModel):
     items: tuple[QuotaAssignmentSummary, ...]
     next_pair: QuotaAssignmentPair | None = None
     evaluated_at: AwareDatetime
+
+
+class QuotaRuntimeQuery(QuotaModel):
+    next_org_name: QuotaName | None = None
+    page_size: Annotated[int, Field(strict=True, ge=1, le=100)] = 100
+
+    @field_validator("next_org_name")
+    @classmethod
+    def reject_nul(cls, value: str | None) -> str | None:
+        if value is not None and "\x00" in value:
+            msg = "Names must not contain NUL characters."
+            raise ValueError(msg)
+        return value
 
 
 class QuotaAssignmentsQuery(QuotaModel):
@@ -401,6 +429,9 @@ __all__ = [
     "QuotaProfileAudit",
     "QuotaProfileReference",
     "QuotaProfileView",
+    "QuotaRuntimePage",
+    "QuotaRuntimePolicy",
+    "QuotaRuntimeView",
     "QuotaSchedule",
     "QuotaScheduleView",
     "QuotaWindow",
